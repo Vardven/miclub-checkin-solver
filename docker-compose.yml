@@ -1,7 +1,7 @@
 services:
-  captcha-solver:
+  miverify:
     build: .
-    container_name: captcha-solver
+    container_name: miverify
     restart: unless-stopped
     env_file: .env
     ports:

@@ -1,5 +1,5 @@
 {
-  "name": "xiaomi-captcha-solver",
+  "name": "miverify",
   "version": "1.0.0",
   "scripts": {
     "check": "node --check run_checkin.mjs"
