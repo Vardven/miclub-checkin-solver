@@ -4,6 +4,34 @@
 
 > ⚠️ **非商用 / 学习用途**：核心识别依赖的 `bili_ticket_gt_python` 作者明确禁止商业用途，本项目同样不得商用，详见文末「第三方组件与许可证」与「免责声明」。
 
+## 一键安装（Ubuntu 24.04）
+
+在 **Ubuntu 24.04** 服务器（root 账号）上复制下面一行并回车即可，中途会逐项询问配置（直接回车使用默认值）：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/install.sh | bash
+```
+
+如果服务器没有 curl 或访问 raw.githubusercontent.com 不稳定，可用 wget 版本：
+
+```bash
+wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/install.sh | bash
+```
+
+不是 root 账号时用 `... | sudo bash`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出健康检查结果、`SOLVER_TOKEN` 以及 Cloudflare Worker 需要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
+
+安装过程中会询问（均有默认值，直接回车即可）：
+
+| 询问 | 默认值 | 说明 |
+|---|---|---|
+| 安装目录 | `/opt/miclub-checkin-solver` | 已有安装会自动识别为升级，保留 `.env`、`models/`、代理池与日志 |
+| 服务端口 | `8880` | 会检查端口是否被占用 |
+| 访问令牌 `SOLVER_TOKEN` | 随机 64 位 hex | 自定义则输入 16 位以上字符串 |
+| 配置 systemd 开机自启并启动 | `Y` | 没有 systemd 的环境会跳过 |
+| 现在预热中国代理池（约 1~2 分钟） | `N` | 选 N 则首次调用 `/xiaomi/checkin-token` 时自动刷新 |
+
+非交互场景可以用环境变量跳过询问：`INSTALL_DIR`、`PORT`、`SOLVER_TOKEN`、`ENABLE_SYSTEMD=y|n`、`PREWARM_PROXY=y|n`、`BRANCH`、`NODE_VERSION`。
+
 ## 工作原理
 
 ```
@@ -160,6 +188,7 @@ miclub-checkin-solver/
 ├── key.py                   # 调 ClickPy 算图标点击坐标
 ├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token
 ├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理
+├── install.sh               # 一键安装脚本（Ubuntu 24.04）
 ├── Dockerfile
 └── docker-compose.yml
 ```

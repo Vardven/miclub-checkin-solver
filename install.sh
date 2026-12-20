@@ -1,0 +1,374 @@
+#!/usr/bin/env bash
+# miclub-checkin-solver 一键安装脚本（Ubuntu 24.04）
+# 用法：
+#   curl -fsSL https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/install.sh | bash
+# 或：
+#   wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/install.sh | bash
+set -euo pipefail
+
+REPO="Vardven/miclub-checkin-solver"
+BRANCH="${BRANCH:-main}"
+DEFAULT_INSTALL_DIR="/opt/miclub-checkin-solver"
+DEFAULT_PORT="8880"
+UNIT_NAME="miclub-checkin-solver"
+SERVICE_FILE="/etc/systemd/system/${UNIT_NAME}.service"
+
+step() { printf '\n==> %s\n' "$*"; }
+info() { printf '    %s\n' "$*"; }
+warn() { printf '[警告] %s\n' "$*" >&2; }
+die() { printf '[错误] %s\n' "$*" >&2; exit 1; }
+
+# 从 /dev/tty 读取交互输入（兼容 curl | bash：stdin 被脚本占用时仍可读取键盘）
+CAN_PROMPT=0
+if { : < /dev/tty; } 2>/dev/null; then CAN_PROMPT=1; fi
+
+prompt_value() {
+  local prompt="$1" def="${2:-}" envname="${3:-}" ans=""
+  if [ -n "$envname" ] && [ -n "${!envname:-}" ]; then
+    printf '%s' "${!envname}"
+    return 0
+  fi
+  if [ "$CAN_PROMPT" = 1 ]; then
+    printf '%s [%s]: ' "$prompt" "$def" >&2
+    IFS= read -r ans < /dev/tty || ans=""
+  fi
+  printf '%s' "${ans:-$def}"
+}
+
+confirm() {
+  local prompt="$1" def="${2:-Y}" envname="${3:-}" ans=""
+  if [ -n "$envname" ] && [ -n "${!envname:-}" ]; then
+    ans="${!envname}"
+  elif [ "$CAN_PROMPT" = 1 ]; then
+    printf '%s [%s]: ' "$prompt" "$def" >&2
+    IFS= read -r ans < /dev/tty || ans=""
+  fi
+  ans="${ans:-$def}"
+  case "$ans" in y|Y|yes|YES|Yes|是) return 0 ;; *) return 1 ;; esac
+}
+
+port_in_use() {
+  local p="$1"
+  if command -v ss >/dev/null 2>&1; then
+    ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${p}$"
+  else
+    (exec 3<>"/dev/tcp/127.0.0.1/${p}") >/dev/null 2>&1
+  fi
+}
+
+printf '\n'
+printf '==============================================\n'
+printf '  miclub-checkin-solver 一键安装\n'
+printf '  某米社区签到自动验证服务（AGPL-3.0）\n'
+printf '==============================================\n\n'
+info "安装过程会询问：安装目录、服务端口、访问令牌、是否配置 systemd、是否预热代理池。"
+info "每一步直接回车即可使用括号里的默认值。"
+if [ "$CAN_PROMPT" = 0 ]; then
+  info "当前没有交互终端，将使用环境变量或默认值（也可用 INSTALL_DIR / PORT / SOLVER_TOKEN / ENABLE_SYSTEMD / PREWARM_PROXY 预先指定）。"
+fi
+
+# ---------- 基础检查 ----------
+if [ "$(id -u)" -ne 0 ]; then
+  die "需要 root 权限。请用 root 执行，或改用：curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash"
+fi
+
+if [ -r /etc/os-release ]; then
+  # shellcheck disable=SC1091
+  . /etc/os-release
+else
+  die "无法识别系统版本（缺少 /etc/os-release）"
+fi
+if [ "${ID:-}" != "ubuntu" ] || [ "${VERSION_ID:-}" != "24.04" ]; then
+  die "仅支持 Ubuntu 24.04（当前：${PRETTY_NAME:-未知}）。原因：bili_ticket_gt_python 0.3.3 的 Linux wheel 需要 Python 3.12 + glibc >= 2.38。其他系统可改用 Docker 部署：git clone https://github.com/${REPO}.git && cd miclub-checkin-solver && cp .env.example .env && docker compose up -d --build"
+fi
+info "系统：Ubuntu 24.04（$(uname -m)）"
+
+# ---------- 交互输入 ----------
+step "安装配置"
+INSTALL_DIR=$(prompt_value "安装目录" "${INSTALL_DIR:-$DEFAULT_INSTALL_DIR}" INSTALL_DIR)
+case "$INSTALL_DIR" in
+  /*) ;;
+  *) die "安装目录必须是绝对路径：$INSTALL_DIR" ;;
+esac
+[ "$INSTALL_DIR" != "/" ] || die "安装目录不能是 /"
+INSTALL_DIR="${INSTALL_DIR%/}"
+mkdir -p "$INSTALL_DIR" "$INSTALL_DIR/logs" "$INSTALL_DIR/models"
+LOG_FILE="$INSTALL_DIR/logs/install.log"
+: > "$LOG_FILE"
+
+IS_UPDATE=0
+EXISTING_TOKEN=""
+EXISTING_PORT=""
+if [ -f "$INSTALL_DIR/.env" ]; then
+  IS_UPDATE=1
+  EXISTING_TOKEN=$(sed -n 's/^SOLVER_TOKEN=//p' "$INSTALL_DIR/.env" | tail -n 1 | tr -d "\"' \r\n")
+  EXISTING_PORT=$(sed -n 's/^PORT=//p' "$INSTALL_DIR/.env" | tail -n 1 | tr -d "\"' \r\n")
+  info "检测到已有安装（$INSTALL_DIR/.env），将保留配置并升级程序（.env / models / 代理池 / 日志保留）。"
+fi
+
+PORT_DEFAULT="${EXISTING_PORT:-$DEFAULT_PORT}"
+while :; do
+  if [ -n "${PORT:-}" ]; then
+    p="$PORT"
+  else
+    p=$(prompt_value "服务端口" "$PORT_DEFAULT")
+  fi
+  if ! [[ "$p" =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
+    warn "端口无效：$p（需要 1-65535 的数字）"
+    if [ -n "${PORT:-}" ]; then die "PORT 环境变量无效：$PORT"; fi
+    if [ "$CAN_PROMPT" = 0 ]; then die "无交互终端且端口无效"; fi
+    continue
+  fi
+  if [ "$IS_UPDATE" = 0 ] && port_in_use "$p"; then
+    warn "端口 $p 已被占用，请换一个端口"
+    if [ -n "${PORT:-}" ]; then die "端口 $p 已被占用，请设置 PORT=其他端口"; fi
+    if [ "$CAN_PROMPT" = 0 ]; then die "端口 $p 已被占用，请用 PORT=xxxx 指定其他端口"; fi
+    continue
+  fi
+  PORT="$p"
+  break
+done
+
+GEN_TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+TOKEN_DEFAULT="${EXISTING_TOKEN:-$GEN_TOKEN}"
+if [ -n "${SOLVER_TOKEN:-}" ]; then
+  TOKEN="$SOLVER_TOKEN"
+else
+  TOKEN=$(prompt_value "访问令牌 SOLVER_TOKEN（回车使用随机生成）" "$TOKEN_DEFAULT")
+fi
+TOKEN=$(printf '%s' "$TOKEN" | tr -d '[:space:]')
+if [ "${#TOKEN}" -lt 16 ]; then
+  die "SOLVER_TOKEN 太短（至少 16 个字符），请重新运行并输入更长的令牌"
+fi
+info "已选择：目录 $INSTALL_DIR，端口 $PORT，令牌长度 ${#TOKEN}"
+
+# ---------- 系统依赖 ----------
+step "安装系统依赖（python3 / venv / curl / xz 等）"
+export DEBIAN_FRONTEND=noninteractive
+if ! apt-get update -y >>"$LOG_FILE" 2>&1; then
+  warn "apt-get update 失败，日志末尾："
+  tail -n 20 "$LOG_FILE" >&2
+  die "系统依赖安装失败（详见 $LOG_FILE）"
+fi
+if ! apt-get install -y --no-install-recommends \
+      python3 python3-venv python3-pip curl ca-certificates xz-utils tar >>"$LOG_FILE" 2>&1; then
+  warn "apt-get install 失败，日志末尾："
+  tail -n 20 "$LOG_FILE" >&2
+  die "系统依赖安装失败（详见 $LOG_FILE）"
+fi
+PYVER=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo "?")
+if [ "$PYVER" != "3.12" ]; then
+  die "需要 Python 3.12（当前 $PYVER），请使用 Ubuntu 24.04"
+fi
+info "Python $(python3 --version 2>&1 | awk '{print $2}')"
+
+step "检查 Node.js（需要 >= 20）"
+NEED_NODE=0
+if command -v node >/dev/null 2>&1; then
+  NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
+  if [ "${NODE_MAJOR:-0}" -lt 20 ] || ! command -v npm >/dev/null 2>&1; then
+    NEED_NODE=1
+  fi
+else
+  NEED_NODE=1
+fi
+if [ "$NEED_NODE" = 1 ]; then
+  NODE_VER="${NODE_VERSION:-20.18.0}"
+  info "下载并安装 Node.js v${NODE_VER} 到 /usr/local ..."
+  TMPN=$(mktemp -d)
+  if ! curl -fsSL --retry 3 "https://nodejs.org/dist/v${NODE_VER}/node-v${NODE_VER}-linux-x64.tar.xz" -o "$TMPN/node.tar.xz" >>"$LOG_FILE" 2>&1; then
+    rm -rf "$TMPN"
+    die "下载 Node.js 失败，请检查服务器网络（日志：$LOG_FILE）"
+  fi
+  if ! tar -xJf "$TMPN/node.tar.xz" -C /usr/local --strip-components=1 >>"$LOG_FILE" 2>&1; then
+    rm -rf "$TMPN"
+    die "解压 Node.js 失败（日志：$LOG_FILE）"
+  fi
+  rm -rf "$TMPN"
+  hash -r
+fi
+info "Node $(node -v 2>/dev/null || echo 未知) / npm $(npm -v 2>/dev/null || echo 未知)"
+
+# ---------- 下载代码 ----------
+step "下载程序文件（${REPO}@${BRANCH}）"
+TMPD=$(mktemp -d)
+trap 'rm -rf "$TMPD"' EXIT
+TARBALL_URL="https://codeload.github.com/${REPO}/tar.gz/refs/heads/${BRANCH}"
+FALLBACK_URL="https://github.com/${REPO}/archive/refs/heads/${BRANCH}.tar.gz"
+if ! curl -fsSL --retry 3 --connect-timeout 15 "$TARBALL_URL" -o "$TMPD/repo.tar.gz" >>"$LOG_FILE" 2>&1; then
+  warn "主下载地址失败，尝试备用地址..."
+  if ! curl -fsSL --retry 3 --connect-timeout 15 "$FALLBACK_URL" -o "$TMPD/repo.tar.gz" >>"$LOG_FILE" 2>&1; then
+    die "下载代码失败，请确认服务器能访问 github.com（日志：$LOG_FILE）"
+  fi
+fi
+mkdir -p "$TMPD/src"
+if ! tar -xzf "$TMPD/repo.tar.gz" -C "$TMPD/src" >>"$LOG_FILE" 2>&1; then
+  die "解压代码包失败（日志：$LOG_FILE）"
+fi
+SRC_DIR=$(find "$TMPD/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+if [ -z "$SRC_DIR" ] || [ ! -f "$SRC_DIR/host_app.py" ]; then
+  die "下载的代码包不完整（缺少 host_app.py）"
+fi
+info "拷贝到 $INSTALL_DIR ..."
+(cd "$SRC_DIR" && tar -cf - \
+  --exclude='./.git' \
+  --exclude='./.env' \
+  --exclude='./models' \
+  --exclude='./logs' \
+  --exclude='./cn_proxies.txt' \
+  --exclude='./node_modules' \
+  --exclude='./.venv' \
+  .) | (cd "$INSTALL_DIR" && tar -xf -)
+
+# ---------- Python 依赖 ----------
+step "安装 Python 依赖（bili_ticket_gt_python 等，首次需下载 wheel 与模型）"
+if [ ! -x "$INSTALL_DIR/.venv/bin/python" ]; then
+  if ! python3 -m venv "$INSTALL_DIR/.venv" >>"$LOG_FILE" 2>&1; then
+    die "创建 Python 虚拟环境失败（日志：$LOG_FILE）"
+  fi
+fi
+if ! "$INSTALL_DIR/.venv/bin/pip" install --no-cache-dir -q -r "$INSTALL_DIR/requirements.txt" >>"$LOG_FILE" 2>&1; then
+  warn "pip 安装失败，日志末尾："
+  tail -n 30 "$LOG_FILE" >&2
+  die "Python 依赖安装失败（日志：$LOG_FILE）"
+fi
+info "Python 依赖安装完成"
+
+# ---------- Node 依赖 + Chromium ----------
+step "安装 Node 依赖并下载 Chromium（Playwright，可能需要 1~2 分钟）"
+if ! (cd "$INSTALL_DIR" && npm ci --no-audit --no-fund >>"$LOG_FILE" 2>&1); then
+  warn "npm ci 失败，日志末尾："
+  tail -n 30 "$LOG_FILE" >&2
+  die "Node 依赖安装失败（日志：$LOG_FILE）"
+fi
+if ! (cd "$INSTALL_DIR" && npx playwright install --with-deps chromium >>"$LOG_FILE" 2>&1); then
+  warn "Playwright 安装 Chromium 失败，日志末尾："
+  tail -n 30 "$LOG_FILE" >&2
+  die "Chromium 安装失败（日志：$LOG_FILE）"
+fi
+info "Playwright Chromium 安装完成"
+
+# ---------- 写入配置 ----------
+step "写入配置 $INSTALL_DIR/.env"
+if [ -f "$INSTALL_DIR/.env" ]; then
+  cp "$INSTALL_DIR/.env" "$INSTALL_DIR/logs/env.bak.$(date +%Y%m%d%H%M%S)"
+fi
+NODE_BIN_PATH=$(command -v node)
+cat > "$INSTALL_DIR/.env" <<EOF
+# 由 install.sh 生成于 $(date '+%Y-%m-%d %H:%M:%S')
+SOLVER_TOKEN=$TOKEN
+PORT=$PORT
+NODE_BIN=$NODE_BIN_PATH
+PYTHON_BIN=$INSTALL_DIR/.venv/bin/python
+EOF
+chmod 600 "$INSTALL_DIR/.env"
+info "配置已写入（SOLVER_TOKEN 长度 ${#TOKEN}）"
+
+# ---------- systemd ----------
+USE_SYSTEMD=0
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  if confirm "配置 systemd 开机自启并立即启动服务？" "Y" ENABLE_SYSTEMD; then
+    USE_SYSTEMD=1
+  fi
+else
+  warn "当前环境没有 systemd，跳过开机自启配置"
+fi
+
+if [ "$USE_SYSTEMD" = 1 ]; then
+  step "配置 systemd 服务 ${UNIT_NAME}.service"
+  cat > "$SERVICE_FILE" <<EOF
+[Unit]
+Description=miclub-checkin-solver (Xiaomi check-in verification relay)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$INSTALL_DIR
+EnvironmentFile=$INSTALL_DIR/.env
+ExecStart=$INSTALL_DIR/.venv/bin/python -u host_app.py
+Restart=always
+RestartSec=3
+StandardOutput=append:$INSTALL_DIR/logs/service.log
+StandardError=append:$INSTALL_DIR/logs/service.log
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload >>"$LOG_FILE" 2>&1 || true
+  systemctl enable "${UNIT_NAME}.service" >>"$LOG_FILE" 2>&1 || warn "systemctl enable 失败"
+  if ! systemctl restart "${UNIT_NAME}.service"; then
+    warn "服务启动失败，最近日志："
+    tail -n 30 "$INSTALL_DIR/logs/service.log" >&2 || true
+    journalctl -u "${UNIT_NAME}.service" -n 20 --no-pager >&2 || true
+    die "systemd 服务启动失败"
+  fi
+  step "等待服务就绪"
+  READY=0
+  for _ in $(seq 1 30); do
+    if curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/health" >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    sleep 1
+  done
+  if [ "$READY" = 1 ]; then
+    info "健康检查通过：$(curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/health")"
+  else
+    warn "30 秒内健康检查未通过，请查看 $INSTALL_DIR/logs/service.log"
+  fi
+else
+  info "未启用 systemd。手动启动命令：cd $INSTALL_DIR && .venv/bin/python -u host_app.py"
+fi
+
+# ---------- 可选：预热代理池 ----------
+if confirm "现在预热中国代理池？首次约需 1~2 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
+  step "预热代理池（抓取公开代理列表并逐个验证小米 t=7）"
+  if (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
+    PROXY_COUNT=$(grep -cve '^[[:space:]]*$' "$INSTALL_DIR/cn_proxies.txt" 2>/dev/null || echo 0)
+    info "代理池预热完成，当前可用代理：${PROXY_COUNT} 个"
+  else
+    warn "代理池预热失败（免费代理源不稳定，服务运行后会自动重试），详见 $LOG_FILE"
+  fi
+fi
+
+# ---------- 输出结果 ----------
+PUBLIC_IP=""
+if command -v curl >/dev/null 2>&1; then
+  PUBLIC_IP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || curl -fsS --max-time 5 https://ifconfig.me/ip 2>/dev/null || true)
+  PUBLIC_IP=$(printf '%s' "$PUBLIC_IP" | tr -d '[:space:]')
+fi
+if ! [[ "$PUBLIC_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+  PUBLIC_IP=""
+fi
+
+HEALTH_TEXT=$(curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/health" 2>/dev/null || echo "未就绪")
+
+printf '\n'
+printf '================ 安装完成 ================\n'
+info "安装目录：$INSTALL_DIR"
+info "监听端口：$PORT"
+if [ "$USE_SYSTEMD" = 1 ]; then
+  info "服务状态：$(systemctl is-active "${UNIT_NAME}.service" 2>/dev/null || echo unknown)（systemd 单元：${UNIT_NAME}）"
+  info "常用命令：systemctl status ${UNIT_NAME} | systemctl restart ${UNIT_NAME} | tail -f $INSTALL_DIR/logs/service.log"
+else
+  info "启动命令：cd $INSTALL_DIR && .venv/bin/python -u host_app.py"
+fi
+info "健康检查：http://127.0.0.1:${PORT}/health → ${HEALTH_TEXT}"
+info "访问令牌 SOLVER_TOKEN：${TOKEN}"
+printf '\n'
+info "填到 Cloudflare Worker 的变量/密钥（或调用方配置）："
+info "  CAPTCHA_PROVIDER = selfhosted"
+if [ -n "$PUBLIC_IP" ]; then
+  info "  CAPTCHA_API_BASE  = http://${PUBLIC_IP}.sslip.io:${PORT}"
+else
+  info "  CAPTCHA_API_BASE  = http://<服务器IP>.sslip.io:${PORT}"
+fi
+info "  CAPTCHA_API_KEY   = ${TOKEN}"
+info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 1003），请使用上面的域名形式（sslip.io 会把 IP 解析回你的服务器；也可换成自己的域名 + A 记录）。"
+printf '\n'
+info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 1~2 分钟），期间失败属于正常现象。"
+info "升级：再次运行同一行安装命令即可（自动保留 .env / models / 代理池 / 日志）。"
+info "安装日志：$LOG_FILE"
+warn "请妥善保管 SOLVER_TOKEN，不要发给他人；不要把 .env 或服务器 IP 提交到仓库。"
+printf '==========================================\n\n'
