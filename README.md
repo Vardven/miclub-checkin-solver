@@ -1,4 +1,4 @@
-# miverify
+# miclub-checkin-solver
 
 自建的小米社区签到人机验证求解与中继服务：把极验「按顺序点选图标」（GeeTest v3 click）识别、中国大陆出口代理调度、无头浏览器走真实验证页并提交小米 verify 的流程封装成两个 HTTP 接口，供 [xiaomi-community-auto](https://github.com/Vardven/xiaomi-community-auto)（独立仓库，CC BY-NC-SA 4.0）通过 HTTP 调用。
 
@@ -79,7 +79,7 @@ sudo apt-get update && sudo apt-get install -y python3 python3-venv curl xz-util
 # 安装 Node 20（按需替换版本）
 curl -fsSL https://nodejs.org/dist/v20.18.0/node-v20.18.0-linux-x64.tar.xz | sudo tar -xJ -C /usr/local --strip-components=1
 
-git clone <本仓库地址> && cd miverify
+git clone <本仓库地址> && cd miclub-checkin-solver
 python3 -m venv .venv
 . .venv/bin/activate
 pip install -r requirements.txt
@@ -97,15 +97,15 @@ systemd 单元示例（路径按实际修改，`WorkingDirectory` 必须是仓�
 
 ```ini
 [Unit]
-Description=miverify
+Description=miclub-checkin-solver
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=/opt/miverify
-EnvironmentFile=/opt/miverify/.env
-ExecStart=/opt/miverify/.venv/bin/python -u host_app.py
+WorkingDirectory=/opt/miclub-checkin-solver
+EnvironmentFile=/opt/miclub-checkin-solver/.env
+ExecStart=/opt/miclub-checkin-solver/.venv/bin/python -u host_app.py
 Restart=always
 RestartSec=3
 
@@ -149,7 +149,7 @@ docker compose up -d --build
 ## 目录结构
 
 ```
-miverify/
+miclub-checkin-solver/
 ├── LICENSE                  # AGPL-3.0 全文
 ├── README.md
 ├── .env.example             # 环境变量模板

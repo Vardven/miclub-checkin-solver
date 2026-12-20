@@ -1,7 +1,7 @@
 services:
-  miverify:
+  miclub-checkin-solver:
     build: .
-    container_name: miverify
+    container_name: miclub-checkin-solver
     restart: unless-stopped
     env_file: .env
     ports:
