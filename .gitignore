@@ -20,6 +20,9 @@ cn_proxies.txt
 cn_proxies.lock
 logs/
 
+# 测试临时目录
+.test_tmp/
+
 # 调试产物与系统文件
 last_fail.png
 .DS_Store

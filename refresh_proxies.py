@@ -140,7 +140,26 @@ def curl(px, url, timeout=6, data=None, headers=None):
 
 def config_ok(px):
     out = curl(px, TEST_URL, 6, headers=["user-agent: " + CAPTCHA_UA])
-    return '"reCAPTCHA":false' in out or '"reCAPTCHA": false' in out
+    # 兼容 JSONP 包装（cb({...})）、字段大小写与空格差异；不再依赖字符串字面匹配。
+    try:
+        start = out.find("(")
+        end = out.rfind(")")
+        body = out[start + 1:end] if start != -1 and end > start else out
+        cfg = json.loads(body)
+        if isinstance(cfg, dict):
+            for wrapper in ("data", "entity"):
+                if isinstance(cfg.get(wrapper), dict):
+                    cfg = cfg[wrapper]
+                    break
+        if isinstance(cfg, dict):
+            val = cfg.get("reCAPTCHA")
+            if val is None:
+                val = cfg.get("recaptcha")
+            return val is False or (isinstance(val, str) and val.lower() == "false")
+    except Exception:
+        pass
+    compact = out.replace(" ", "").lower()
+    return '"recaptcha":false' in compact
 
 
 def data_is_t7(px):

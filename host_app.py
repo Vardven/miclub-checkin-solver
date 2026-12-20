@@ -165,13 +165,24 @@ def trigger_refresh():
 
     def run():
         global REFRESHING
+        proc = None
         try:
             os.makedirs(os.path.dirname(PROXY_LOG), exist_ok=True)
-            subprocess.Popen([PYTHON_BIN, REFRESH_SCRIPT],
-                             stdout=open(PROXY_LOG, "a"),
-                             stderr=subprocess.STDOUT, cwd=BASE)
+            with open(PROXY_LOG, "a") as logf:
+                proc = subprocess.Popen([PYTHON_BIN, REFRESH_SCRIPT],
+                                        stdout=logf,
+                                        stderr=subprocess.STDOUT, cwd=BASE)
+            # 等子进程结束再复位，否则 REFRESHING 会一直为 True，watcher 与失败重试永远不再刷新。
+            # 代理抓取有超时上限，这里给 10 分钟兜底，防止脚本卡死时永久占用刷新锁。
+            try:
+                proc.wait(timeout=600)
+            except subprocess.TimeoutExpired:
+                log("refresh script timed out; killing")
+                proc.kill()
+                proc.wait()
         except Exception as exc:  # noqa: BLE001
             log("refresh spawn failed", repr(exc))
+        finally:
             with REFRESH_GUARD:
                 REFRESHING = False
 
