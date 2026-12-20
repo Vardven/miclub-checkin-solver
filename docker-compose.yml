@@ -1,0 +1,12 @@
+services:
+  miclub-checkin-solver:
+    build: .
+    container_name: miclub-checkin-solver
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "8880:8880"
+    volumes:
+      # 首次运行 ClickPy 时自动下载模型到 models/；挂载出来避免重建容器重复下载
+      - ./models:/app/models
+      - ./logs:/app/logs
