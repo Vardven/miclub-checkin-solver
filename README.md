@@ -49,7 +49,7 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 
 面板的「内核版本」页可以：查看已装版本与来源分支/提交 → 一键启用新内核或回滚旧内核 → 删除非激活版本 → 编辑**该版本专属参数**（筛查超时/并发、自定义代理节点、订阅周期、日志保留等），保存后下一次求解或刷新即生效，无需重启。参数按版本互相隔离，不会串。
 
-再次运行同一行安装命令会安装一个**新版本目录但不会自动激活**，当前用的版本保持不变；确认新内核正常后再到面板切换，出问题就切回旧版本。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
+内核有更新时有两种方式拿到新版本，都会装成**新版本目录但不会自动激活**：① 在面板「内核版本」页填分支名点「检查并安装新内核」；② 再次运行同一行安装命令。当前用的版本保持不变，确认新内核正常后再到面板切换，出问题就切回旧版本。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
 
 面板 API（均需鉴权，浏览器用 cookie，程序仍可用 `X-Auth-Token`）：
 
@@ -58,6 +58,7 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 | GET | `/api/status`、`/api/metrics` | 内核状态、成功率/耗时趋势、代理池 |
 | GET | `/api/kernels` | 已装版本列表与当前激活版本 |
 | POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 |
+| POST | `/api/kernels/install` | `{branch}` 从 GitHub 拉取该分支内核文件装成新版本（默认不激活） |
 | GET/POST | `/api/kernels/<版本>/params` | 读写该版本专属参数 |
 | DELETE | `/api/kernels/<版本>` | 删除非激活版本 |
 | GET | `/api/logs/runs?limit=&q=&result=&version=` | 结构化求解记录 |

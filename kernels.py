@@ -185,6 +185,58 @@ def register(src_dir, version, meta):
     return {"success": True, "version": version, "dir": d}
 
 
+def fetch_kernel(branch="main"):
+    """Download a branch's kernel files from GitHub and install them as a new version.
+
+    Installed but NOT activated: the admin switches to it from the panel after checking.
+    """
+    import hashlib
+    import shutil
+    import tarfile
+    import tempfile
+    import urllib.request
+    if not isinstance(branch, str) or not NAME_RE.match(branch) or ".." in branch:
+        return {"success": False, "error": "invalid branch"}
+    repo = os.environ.get("SOLVER_REPO", "Vardven/miclub-checkin-solver")
+    url = "https://codeload.github.com/%s/tar.gz/refs/heads/%s" % (repo, branch)
+    tmp = tempfile.mkdtemp(prefix="solver-kernel-")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "miclub-checkin-solver-panel"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = resp.read(20 * 1024 * 1024)
+        if len(data) >= 20 * 1024 * 1024:
+            return {"success": False, "error": "archive too large"}
+        tgz = os.path.join(tmp, "r.tar.gz")
+        with open(tgz, "wb") as f:
+            f.write(data)
+        with tarfile.open(tgz) as tf:
+            tf.extractall(os.path.join(tmp, "src"), filter="data")
+        roots = [d for d in os.listdir(os.path.join(tmp, "src"))
+                 if os.path.isdir(os.path.join(tmp, "src", d))]
+        if not roots:
+            return {"success": False, "error": "empty archive"}
+        src = os.path.join(tmp, "src", roots[0])
+        files = [f for f in KERNEL_FILES if f != "kernel.json"]
+        for name in files:
+            if not os.path.isfile(os.path.join(src, name)):
+                return {"success": False, "error": "archive missing " + name}
+        h = hashlib.sha256()
+        for name in files:
+            with open(os.path.join(src, name), "rb") as f:
+                h.update(f.read())
+        version = "%s-%s" % (branch, h.hexdigest()[:8])
+        if os.path.isfile(os.path.join(kernel_dir(version), "kernel.json")):
+            return {"success": True, "version": version, "alreadyInstalled": True}
+        r = register(src, version, {"branch": branch, "commit": "", "source": "panel"})
+        if r.get("success"):
+            r["alreadyInstalled"] = False
+        return r
+    except Exception as exc:  # noqa: BLE001
+        return {"success": False, "error": str(exc)[:300]}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def remove(version):
     if version == active_version():
         return {"success": False, "error": "cannot remove active kernel"}

@@ -85,13 +85,27 @@ async function loadKernels() {
   const d = await api('/api/kernels');
   activeVer = d.active;
   const items = d.items || [];
+  const branch = (items.find(k => k.version === d.active) || {}).branch || 'main';
   $('#active-kernel').innerHTML = `<div class="active-ver">${esc(d.active || '未安装')}</div>
     <div class="active-sub">切换内核不会重启服务，下一个请求即生效；在途请求仍使用原版本。</div>
-    <div class="card-actions">${items.filter(k => k.version !== d.active).length
-      ? `<button class="btn" id="rollback-btn">回滚到上一个版本</button>` : ''}</div>`;
+    <div class="card-actions"><span class="hint">安装新内核后默认不启用，确认正常再切换</span>
+      <input id="install-branch" value="${esc(branch)}" title="分支名" style="width:110px;padding:6px 10px;border:1px solid #d9e0ea;border-radius:8px">
+      <button class="btn" id="install-btn">检查并安装新内核</button>
+      ${items.filter(k => k.version !== d.active).length
+        ? `<button class="btn" id="rollback-btn">回滚到上一个版本</button>` : ''}</div>`;
   $('#kernel-list').innerHTML = items.length ? items.map(k => kernelCard(k, d.active)).join('') : '<div class="empty">尚未安装任何内核版本</div>';
   const rb = $('#rollback-btn');
   if (rb) rb.onclick = () => activate(items.filter(k => k.version !== d.active)[0].version);
+  $('#install-btn').onclick = async () => {
+    const b = $('#install-branch').value.trim() || 'main';
+    $('#install-btn').disabled = true; $('#install-btn').textContent = '检查中…';
+    try {
+      const r = await post('/api/kernels/install', {branch: b});
+      if (!r.success) alert('安装失败：' + (r.error || '未知错误'));
+      else { $('#top-status').textContent = r.alreadyInstalled ? '已是最新内核 ' + r.version : '已安装新内核 ' + r.version + '（未启用）'; }
+      await loadKernels();
+    } catch (e) { alert('安装失败：' + e.message); }
+  };
   document.querySelectorAll('#kernel-list [data-act]').forEach((b) => {
     b.onclick = () => {
       if (b.dataset.act === 'activate') activate(b.dataset.v);

@@ -334,6 +334,8 @@ class Handler(BaseHTTPRequestHandler):
     def _api_post(self, path, data):
         if path == "/api/kernels/activate":
             return self._send(200, kernels.activate(str(data.get("version") or "")))
+        if path == "/api/kernels/install":
+            return self._send(200, kernels.fetch_kernel(str(data.get("branch") or "main")))
         if path.startswith("/api/kernels/") and path.endswith("/params"):
             v = path[len("/api/kernels/"):-len("/params")]
             return self._send(200, kernels.write_params(v, data))

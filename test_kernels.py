@@ -114,13 +114,16 @@ try:
     check("status kernels", s["kernels"], 2)
     check("status active", s["activeVersion"], "v2")
 
+    check("fetch reject bad branch", kernels.fetch_kernel("../evil")["success"], False)
+    check("fetch reject empty branch", kernels.fetch_kernel("")["success"], False)
+
     check("remove active refused", kernels.remove("v2")["success"], False)
     check("remove v1", kernels.remove("v1")["success"], True)
     check("list after remove", [m["version"] for m in kernels.list_kernels()], ["v2"])
     check("params removed", os.path.exists(kernels.params_path("v1")), False)
     check("active intact after remove", kernels.active_version(), "v2")
 
-    print("TOTAL 50 FAILED", FAILED)
+    print("TOTAL 52 FAILED", FAILED)
     sys.exit(1 if FAILED else 0)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
