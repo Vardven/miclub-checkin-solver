@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Collect free SOCKS5 proxies and keep only ones that Xiaomi treats as mainland-China
 exits: the captcha config says reCAPTCHA is off AND an actual /captcha/v2/data request
-returns a GeeTest click challenge (t=7). Writes cn_proxies.txt next to this script."""
+returns a GeeTest click challenge (t=7). Writes cn_proxies.txt next to this script.
+
+User-supplied nodes from custom_proxies.txt (or CUSTOM_PROXIES env) are checked first and
+always kept in the output, so a bad day for the free lists never leaves the relay with no proxy."""
 import base64
 import concurrent.futures as cf
 import json
@@ -23,6 +26,28 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(BASE, "cn_proxies.txt")
 LOCK = os.path.join(BASE, "cn_proxies.lock")
 LOCK_STALE_SEC = 900
+
+# 免费代理普遍响应很慢，6s 超时 + 高并发会把大量其实可用的节点误判为超时。
+# 全部可通过环境变量覆盖，便于不同机器按带宽调。
+def _int_env(name, default, low, high):
+    try:
+        return max(low, min(high, int(os.environ.get(name, default))))
+    except (TypeError, ValueError):
+        return default
+
+
+CONFIG_TIMEOUT = _int_env("CONFIG_TIMEOUT_SEC", 15, 3, 60)   # /captcha/v2/config 超时
+SAMPLE_CONFIG_TIMEOUT = _int_env("SAMPLE_CONFIG_TIMEOUT_SEC", 10, 3, 60)  # 大列表抽样用更短的超时控总时长
+DATA_TIMEOUT = _int_env("DATA_TIMEOUT_SEC", 15, 3, 60)       # /captcha/v2/data 超时
+CN_WORKERS = _int_env("CN_CHECK_WORKERS", 16, 1, 128)
+SAMPLE_WORKERS = _int_env("SAMPLE_CHECK_WORKERS", 48, 1, 256)
+DATA_WORKERS = _int_env("DATA_CHECK_WORKERS", 8, 1, 128)
+OLD_WORKERS = _int_env("OLD_CHECK_WORKERS", 16, 1, 128)
+SAMPLE_SIZE = _int_env("SAMPLE_SIZE", 900, 0, 20000)
+
+# 用户自定义节点：文件每行一个 host:port，也支持 CUSTOM_PROXIES 环境变量（逗号/空白分隔）。
+CUSTOM_FILE = os.environ.get("CUSTOM_PROXIES_FILE", os.path.join(BASE, "custom_proxies.txt"))
+CUSTOM_ENV = "CUSTOM_PROXIES"
 
 CAPTCHA_UA = "Mozilla/5.0 (Linux; Android 17; 24129PN74C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/152.0.7977.54 Mobile Safari/537.36XiaoMi/HybridView/ app/vipaccount/dev.260301"
 TEST_URL = "https://verify.sec.xiaomi.com/captcha/v2/config?type=1&locale=zh_CN&callback=cb"
@@ -93,6 +118,48 @@ def parse(text):
     return ips
 
 
+def normalize_proxy(line):
+    """把用户输入规范化成 host:port；不支持带用户名密码的 SOCKS5（Playwright 侧无法透传认证）。"""
+    s = (line or "").strip()
+    if not s or s.startswith("#"):
+        return None
+    s = re.sub(r"^socks5h?://", "", s, flags=re.I)
+    s = s.split("#", 1)[0].strip()
+    m = re.fullmatch(r"([A-Za-z0-9._-]+):(\d{1,5})", s)
+    if not m:
+        return None
+    host, port = m.group(1), int(m.group(2))
+    if "@" in host or not (0 < port < 65536):
+        return None
+    return "%s:%d" % (host, port)
+
+
+def load_custom_proxies():
+    """读取用户自定义节点（文件 + 环境变量），去重并保持填写顺序。"""
+    raw = []
+    try:
+        with open(os.environ.get("CUSTOM_PROXIES_FILE", CUSTOM_FILE)) as f:
+            raw += list(f)
+    except OSError:
+        pass
+    raw += re.split(r"[,\s;]+", os.environ.get(CUSTOM_ENV, ""))
+    out = []
+    for line in raw:
+        px = normalize_proxy(line)
+        if px and px not in out:
+            out.append(px)
+    return out
+
+
+def compose_output(verified, custom):
+    """自定义节点即使本轮没通过验证也保留（用户显式配置，信任用户），
+    但把通过 t=7 验证的节点排在前面，坏节点由 host_app 的 DEAD_UNTIL 机制降权。"""
+    out = [p for p in custom if p in verified]
+    out += [p for p in verified if p not in out]
+    out += [p for p in custom if p not in out]
+    return out
+
+
 def make_body():
     key = "".join(secrets.choice(CHARS) for _ in range(16))
     now = int(time.time() * 1000)
@@ -138,8 +205,8 @@ def curl(px, url, timeout=6, data=None, headers=None):
         return ""
 
 
-def config_ok(px):
-    out = curl(px, TEST_URL, 6, headers=["user-agent: " + CAPTCHA_UA])
+def config_ok(px, timeout=None):
+    out = curl(px, TEST_URL, timeout or CONFIG_TIMEOUT, headers=["user-agent: " + CAPTCHA_UA])
     # 兼容 JSONP 包装（cb({...})）、字段大小写与空格差异；不再依赖字符串字面匹配。
     try:
         start = out.find("(")
@@ -162,9 +229,9 @@ def config_ok(px):
     return '"recaptcha":false' in compact
 
 
-def data_is_t7(px):
+def data_is_t7(px, timeout=None):
     url = DATA_URL + str(int(time.time() * 1000))
-    out = curl(px, url, 10, data=make_body(), headers=DATA_HEADERS)
+    out = curl(px, url, timeout or DATA_TIMEOUT, data=make_body(), headers=DATA_HEADERS)
     try:
         j = json.loads(out)
         cu = (j.get("data") or j.get("entity") or {}).get("url") or ""
@@ -196,50 +263,57 @@ def main():
     try:
         old = set()
         if os.path.exists(OUT):
-            old = {l.strip() for l in open(OUT) if l.strip()}
+            old = {l.strip() for l in open(OUT) if l.strip() and not l.startswith("#")}
+        custom = load_custom_proxies()
+        log("custom proxies:", len(custom), custom)
         cand_cn = set()
         for src in CN_SOURCES:
             got = parse(fetch(src))
             log("cn-source", src[:78], "->", len(got))
             cand_cn |= got
-        cand = set(old) | cand_cn
+        cand = set(old) | cand_cn | set(custom)
         for src in SOURCES:
             got = parse(fetch(src))
             log("source", src[:78], "->", len(got))
             cand |= got
         cand.discard("")
         log("candidates:", len(cand), "cn-specific:", len(cand_cn))
-        good = []
-        if old:
-            with cf.ThreadPoolExecutor(max_workers=16) as ex:
-                for px in ex.map(check, sorted(old)):
-                    if px:
-                        good.append(px)
-            log("old alive (t=7 verified):", len(good))
-        # 1) test all CN-specific candidates (small list)
-        cn_rest = sorted(cand_cn - set(good) - old)
+        verified = []
+        # 自定义节点与上次存活节点优先做完整验证（config_ok + data_is_t7）。
+        priority = list(dict.fromkeys(list(custom) + sorted(old)))
+        if priority:
+            with cf.ThreadPoolExecutor(max_workers=OLD_WORKERS) as ex:
+                for px in ex.map(check, priority):
+                    if px and px not in verified:
+                        verified.append(px)
+            log("priority alive (t=7 verified):", len(verified))
+        # 1) CN 专属候选（小列表，超时放宽、并发降低，避免把慢节点误判为超时）
+        cn_rest = sorted(cand_cn - set(verified) - set(custom) - old)
         passed = []
         if cn_rest:
-            with cf.ThreadPoolExecutor(max_workers=48) as ex:
+            with cf.ThreadPoolExecutor(max_workers=CN_WORKERS) as ex:
                 for px, ok in zip(cn_rest, ex.map(config_ok, cn_rest)):
                     if ok:
                         passed.append(px)
             log("cn-specific config-passed:", len(passed), "/", len(cn_rest))
-        # 2) sample the big unfiltered lists
-        rest = [p for p in (cand - set(good) - cand_cn)]
+        # 2) 大列表抽样（用更短超时控制整轮刷新耗时）
+        rest = [p for p in (cand - set(verified) - cand_cn - set(custom) - old)]
         random.shuffle(rest)
-        sample = rest[:900]
+        sample = rest[:SAMPLE_SIZE]
         if sample:
-            with cf.ThreadPoolExecutor(max_workers=64) as ex:
-                for px, ok in zip(sample, ex.map(config_ok, sample)):
+            with cf.ThreadPoolExecutor(max_workers=SAMPLE_WORKERS) as ex:
+                for px, ok in zip(sample, ex.map(lambda p: config_ok(p, SAMPLE_CONFIG_TIMEOUT), sample)):
                     if ok:
                         passed.append(px)
         log("testing t=7 data for", len(passed), "config-passed")
-        with cf.ThreadPoolExecutor(max_workers=16) as ex:
-            for px in ex.map(lambda p: p if data_is_t7(p) else None, passed):
-                if px and px not in good:
-                    good.append(px)
-        log("total good (t=7 verified):", len(good), good)
+        with cf.ThreadPoolExecutor(max_workers=DATA_WORKERS) as ex:
+            for px in ex.map(data_is_t7, passed):
+                if px and px not in verified:
+                    verified.append(px)
+        log("total good (t=7 verified):", len(verified), verified)
+        # 用户自定义节点即使本轮没通过验证也保底写入，避免免费源全挂时无代理可用。
+        good = compose_output(verified, custom)
+        log("final proxy list:", len(good), good)
         if good:
             tmp = OUT + ".tmp"
             with open(tmp, "w") as f:
@@ -247,7 +321,7 @@ def main():
             os.chmod(tmp, 0o644)
             os.replace(tmp, OUT)
         else:
-            log("no good proxies found; keep old file")
+            log("no proxies at all; keep old file")
     except Exception as exc:  # noqa: BLE001
         log("refresh crashed:", repr(exc))
     finally:

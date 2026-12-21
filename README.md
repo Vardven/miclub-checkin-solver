@@ -28,7 +28,7 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 | 服务端口 | `8880` | 会检查端口是否被占用 |
 | 访问令牌 `SOLVER_TOKEN` | 随机 64 位 hex | 自定义则输入 16 位以上字符串 |
 | 配置 systemd 开机自启并启动 | `Y` | 没有 systemd 的环境会跳过 |
-| 现在预热中国代理池（约 1~2 分钟） | `N` | 选 N 则首次调用 `/xiaomi/checkin-token` 时自动刷新 |
+| 现在预热中国代理池（约 3~8 分钟） | `N` | 选 N 则首次调用 `/xiaomi/checkin-token` 时自动刷新 |
 
 非交互场景可以用环境变量跳过询问：`INSTALL_DIR`、`PORT`、`SOLVER_TOKEN`、`ENABLE_SYSTEMD=y|n`、`PREWARM_PROXY=y|n`、`BRANCH`、`NODE_VERSION`。
 
@@ -54,6 +54,7 @@ POST /solve  ──▶ host_app.py 直接用 ClickPy / SlidePy 识别极验 chal
 
 - 小米按请求出口 IP 决定验证类型：中国大陆出口为 `t=7` 极验点选，境外出口（如 Cloudflare Worker）为 `t=4` reCAPTCHA Enterprise。因此本服务通过中国大陆代理去申请挑战并走完验证，调用方不需要自己处理 t=4。
 - 代理池来自公开免费 SOCKS5 列表，可用率很低且易失效；`refresh_proxies.py` 会对候选代理逐个发真实 `/captcha/v2/data` 请求，只保留返回 `t=7` 的出口。
+- 免费列表全挂时可以填自己的节点：`custom_proxies.txt`（或 `CUSTOM_PROXIES` 环境变量），这些节点会被优先验证并保底保留，详见「自定义代理节点」。
 
 ## 接口
 
@@ -119,7 +120,7 @@ sed -i "s/^SOLVER_TOKEN=.*/SOLVER_TOKEN=$(openssl rand -hex 32)/" .env
 python -u host_app.py
 ```
 
-> 首次请求 `/xiaomi/checkin-token` 会自动触发代理刷新（约 1~2 分钟），期间接口会返回失败提示；可手动运行 `python3 refresh_proxies.py` 预热 `cn_proxies.txt`。
+> 首次请求 `/xiaomi/checkin-token` 会自动触发代理刷新（约 3~8 分钟），期间接口会返回失败提示；可手动运行 `python3 refresh_proxies.py` 预热 `cn_proxies.txt`。
 
 systemd 单元示例（路径按实际修改，`WorkingDirectory` 必须是仓库根目录，模型会下载到其下的 `models/`）：
 
@@ -148,7 +149,7 @@ cp .env.example .env   # 修改 SOLVER_TOKEN
 docker compose up -d --build
 ```
 
-镜像基于 `ubuntu:24.04`，会安装 Python 3.12、Node 20 和 Playwright Chromium 依赖；`models/` 和 `logs/` 挂载到宿主机。
+镜像基于 `ubuntu:24.04`，会安装 Python 3.12、Node 20 和 Playwright Chromium 依赖；`models/` 和 `logs/` 挂载到宿主机。Docker 场景下自定义节点直接写在 `.env` 的 `CUSTOM_PROXIES` 里即可（无需挂文件）。
 
 ## 配置
 
@@ -160,10 +161,39 @@ docker compose up -d --build
 | `PYTHON_BIN` | 否 | 当前解释器 | 调 `key.py` / `refresh_proxies.py` 用的 Python |
 | `PROXY_LOG` | 否 | `logs/cn_proxies.log` | 代理刷新日志 |
 | `XIAOMI_K` | 否 | 小米 H5 公共 k 值 | 小米验证公共参数（不是密钥） |
+| `CUSTOM_PROXIES` | 否 | 空 | 自定义节点，逗号 / 空格 / 分号分隔；与 `custom_proxies.txt` 合并生效 |
+| `CUSTOM_PROXIES_FILE` | 否 | `custom_proxies.txt` | 自定义节点文件路径 |
+| `CONFIG_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/config` 的超时（秒）；免费代理慢，不建议低于 12 |
+| `SAMPLE_CONFIG_TIMEOUT_SEC` | 否 | `10` | 大列表抽样阶段的超时（秒） |
+| `DATA_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/data` 的超时（秒） |
+| `CN_CHECK_WORKERS` / `SAMPLE_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `48` / `8` | 各阶段并发数 |
+| `SAMPLE_SIZE` | 否 | `900` | 大列表抽样上限 |
+
+### 自定义代理节点
+
+免费代理列表可用率极低，推荐填自己的节点作为保底。一键安装会生成 `custom_proxies.txt`（升级重装不会覆盖）：
+
+```bash
+cp custom_proxies.txt.example custom_proxies.txt   # 手动部署时
+vim /opt/miclub-checkin-solver/custom_proxies.txt
+```
+
+```
+# 每行一个，host:port；支持 socks5:// 前缀、空行与 # 注释
+1.2.3.4:1080
+socks5://5.6.7.8:2000
+```
+
+- 只支持**无认证**的 SOCKS5（Playwright 侧无法透传用户名密码），节点需为大陆出口，否则拿不到 `t=7`。
+- 每次刷新时自定义节点**优先做完整验证**（`reCAPTCHA=false` 且 `t=7`），通过验证的排在代理池最前面。
+- 即使本轮验证没通过，自定义节点也**保底写入** `cn_proxies.txt`，避免免费源全挂时中继无代理可用；失效节点由服务端的临时降权机制处理。
+- Docker / 不想编辑文件时，可在 `.env` 写 `CUSTOM_PROXIES=1.2.3.4:1080,5.6.7.8:2000`；两种方式会合并去重。
+- 改完无需重启，等下次刷新（默认 30 分钟）或手动跑 `.venv/bin/python refresh_proxies.py` 立即生效。
 
 运行时文件（均已在 `.gitignore` 忽略，**不要提交这些，尤其不要提交 `.env`**）：
 
 - `cn_proxies.txt`：可用中国大陆代理列表，由 `refresh_proxies.py` 写入
+- `custom_proxies.txt`：用户自定义节点（从 `custom_proxies.txt.example` 复制后编辑）
 - `models/`：ClickPy 的 ONNX 模型（`yolov11n_captcha.onnx`、`siamese.onnx`）
 - `logs/`：代理刷新日志
 

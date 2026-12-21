@@ -216,6 +216,7 @@ info "拷贝到 $INSTALL_DIR ..."
   --exclude='./models' \
   --exclude='./logs' \
   --exclude='./cn_proxies.txt' \
+  --exclude='./custom_proxies.txt' \
   --exclude='./node_modules' \
   --exclude='./.venv' \
   .) | (cd "$INSTALL_DIR" && tar -xf -)
@@ -250,8 +251,12 @@ info "Playwright Chromium 安装完成"
 
 # ---------- 写入配置 ----------
 step "写入配置 $INSTALL_DIR/.env"
+EXTRA_ENV=""
 if [ -f "$INSTALL_DIR/.env" ]; then
   cp "$INSTALL_DIR/.env" "$INSTALL_DIR/logs/env.bak.$(date +%Y%m%d%H%M%S)"
+  # 升级时保留用户自己追加的变量（如 CUSTOM_PROXIES / 各类筛查超时），避免被重建的 .env 覆盖
+  EXTRA_ENV=$(grep -E '^[A-Z_][A-Z0-9_]*=' "$INSTALL_DIR/.env" \
+    | grep -vE '^(SOLVER_TOKEN|PORT|NODE_BIN|PYTHON_BIN)=' || true)
 fi
 NODE_BIN_PATH=$(command -v node)
 cat > "$INSTALL_DIR/.env" <<EOF
@@ -261,8 +266,19 @@ PORT=$PORT
 NODE_BIN=$NODE_BIN_PATH
 PYTHON_BIN=$INSTALL_DIR/.venv/bin/python
 EOF
+if [ -n "$EXTRA_ENV" ]; then
+  printf '%s\n' "$EXTRA_ENV" >> "$INSTALL_DIR/.env"
+fi
 chmod 600 "$INSTALL_DIR/.env"
 info "配置已写入（SOLVER_TOKEN 长度 ${#TOKEN}）"
+
+# ---------- 自定义代理节点（升级时不覆盖用户已填的内容） ----------
+if [ ! -f "$INSTALL_DIR/custom_proxies.txt" ]; then
+  if [ -f "$INSTALL_DIR/custom_proxies.txt.example" ]; then
+    cp "$INSTALL_DIR/custom_proxies.txt.example" "$INSTALL_DIR/custom_proxies.txt"
+    info "已生成自定义代理模板：$INSTALL_DIR/custom_proxies.txt（按需填入自己的节点）"
+  fi
+fi
 
 # ---------- systemd ----------
 USE_SYSTEMD=0
@@ -322,7 +338,7 @@ else
 fi
 
 # ---------- 可选：预热代理池 ----------
-if confirm "现在预热中国代理池？首次约需 1~2 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
+if confirm "现在预热中国代理池？首次约需 3~8 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
   step "预热代理池（抓取公开代理列表并逐个验证小米 t=7）"
   if (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
     PROXY_COUNT=$(grep -cve '^[[:space:]]*$' "$INSTALL_DIR/cn_proxies.txt" 2>/dev/null || echo 0)
@@ -367,8 +383,9 @@ fi
 info "  CAPTCHA_API_KEY   = ${TOKEN}"
 info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 1003），请使用上面的域名形式（sslip.io 会把 IP 解析回你的服务器；也可换成自己的域名 + A 记录）。"
 printf '\n'
-info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 1~2 分钟），期间失败属于正常现象。"
-info "升级：再次运行同一行安装命令即可（自动保留 .env / models / 代理池 / 日志）。"
+info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 3~8 分钟），期间失败属于正常现象。"
+info "免费代理源不稳定时，可编辑 $INSTALL_DIR/custom_proxies.txt 填入自己的 SOCKS5 节点（每行 host:port），节点会被优先使用并保底保留。"
+info "升级：再次运行同一行安装命令即可（自动保留 .env / models / 代理池 / 自定义节点 / 日志）。"
 info "安装日志：$LOG_FILE"
 warn "请妥善保管 SOLVER_TOKEN，不要发给他人；不要把 .env 或服务器 IP 提交到仓库。"
 printf '==========================================\n\n'

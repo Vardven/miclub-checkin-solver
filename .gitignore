@@ -18,6 +18,7 @@ models/*
 !models/.gitkeep
 cn_proxies.txt
 cn_proxies.lock
+custom_proxies.txt
 logs/
 
 # 测试临时目录
