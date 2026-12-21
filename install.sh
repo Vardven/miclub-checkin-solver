@@ -61,7 +61,7 @@ printf '==============================================\n'
 printf '  miclub-checkin-solver 一键安装\n'
 printf '  某米社区签到自动验证服务（AGPL-3.0）\n'
 printf '==============================================\n\n'
-info "安装过程会询问：安装目录、服务端口、访问令牌、是否配置 systemd、是否预热代理池。"
+info "安装过程会询问：安装目录、服务端口、访问令牌、是否配置 systemd、是否立即验证已添加的节点。"
 info "每一步直接回车即可使用括号里的默认值。"
 if [ "$CAN_PROMPT" = 0 ]; then
   info "当前没有交互终端，将使用环境变量或默认值（也可用 INSTALL_DIR / PORT / SOLVER_TOKEN / ENABLE_SYSTEMD / PREWARM_PROXY 预先指定）。"
@@ -209,16 +209,57 @@ SRC_DIR=$(find "$TMPD/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 if [ -z "$SRC_DIR" ] || [ ! -f "$SRC_DIR/host_app.py" ]; then
   die "下载的代码包不完整（缺少 host_app.py）"
 fi
-info "拷贝到 $INSTALL_DIR ..."
+
+# 面板与打码内核分离：面板文件放根目录（升级覆盖），内核文件装成独立版本目录（旧版保留）。
+KERNEL_FILES="run_checkin.mjs key.py kernel_solve.py refresh_proxies.py"
+for f in $KERNEL_FILES; do
+  [ -f "$SRC_DIR/$f" ] || die "下载的代码包不完整（缺少内核文件 $f）"
+done
+KERNEL_HASH=$( (cd "$SRC_DIR" && cat $KERNEL_FILES) | sha256sum | cut -c1-8)
+VERSION="${BRANCH}-${KERNEL_HASH}"
+VERSION=$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._-' '-')
+VERSION_DIR="$INSTALL_DIR/kernels/$VERSION"
+info "本次内核版本：$VERSION"
+
+info "更新面板与网关文件到 $INSTALL_DIR ..."
 (cd "$SRC_DIR" && tar -cf - \
   --exclude='./.git' \
   --exclude='./.env' \
   --exclude='./models' \
   --exclude='./logs' \
+  --exclude='./config' \
+  --exclude='./kernels' \
   --exclude='./cn_proxies.txt' \
+  --exclude='./custom_proxies.txt' \
   --exclude='./node_modules' \
   --exclude='./.venv' \
   .) | (cd "$INSTALL_DIR" && tar -xf -)
+
+info "安装内核版本目录 $VERSION_DIR ..."
+mkdir -p "$VERSION_DIR"
+for f in $KERNEL_FILES; do cp "$SRC_DIR/$f" "$VERSION_DIR/$f"; done
+# 体积大的依赖与模型跨版本共享，版本目录内用软链，保持自包含又不重复占用磁盘。
+ln -sfn "$INSTALL_DIR/node_modules" "$VERSION_DIR/node_modules"
+ln -sfn "$INSTALL_DIR/models" "$VERSION_DIR/models"
+COMMIT=$(curl -fsS --max-time 8 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
+  | grep -m1 '"sha":' | sed -E 's/.*"sha": "([0-9a-f]{7,40})".*/\1/' | cut -c1-8 || true)
+COMMIT=$(printf '%s' "$COMMIT" | tr -c 'A-Za-z0-9' '-')
+cat > "$VERSION_DIR/kernel.json" <<EOF
+{
+  "version": "$VERSION",
+  "branch": "$BRANCH",
+  "commit": "$COMMIT",
+  "installedAt": $(date +%s)
+}
+EOF
+mkdir -p "$INSTALL_DIR/config"
+if [ ! -f "$INSTALL_DIR/config/active_kernel.json" ]; then
+  printf '{"version":"%s","activatedAt":%s}\n' "$VERSION" "$(date +%s)" > "$INSTALL_DIR/config/active_kernel.json"
+  info "首次安装，已激活内核 $VERSION"
+else
+  ACTIVE_NOW=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INSTALL_DIR/config/active_kernel.json" | head -n 1)
+  info "新内核 $VERSION 已安装但未启用（当前激活：$ACTIVE_NOW）；可在管理面板里切换或回滚。"
+fi
 
 # ---------- Python 依赖 ----------
 step "安装 Python 依赖（bili_ticket_gt_python 等，首次需下载 wheel 与模型）"
@@ -250,8 +291,12 @@ info "Playwright Chromium 安装完成"
 
 # ---------- 写入配置 ----------
 step "写入配置 $INSTALL_DIR/.env"
+EXTRA_ENV=""
 if [ -f "$INSTALL_DIR/.env" ]; then
   cp "$INSTALL_DIR/.env" "$INSTALL_DIR/logs/env.bak.$(date +%Y%m%d%H%M%S)"
+  # 升级时保留用户自己追加的变量（如 CUSTOM_PROXIES / 各类筛查超时），避免被重建的 .env 覆盖
+  EXTRA_ENV=$(grep -E '^[A-Z_][A-Z0-9_]*=' "$INSTALL_DIR/.env" \
+    | grep -vE '^(SOLVER_TOKEN|PORT|NODE_BIN|PYTHON_BIN)=' || true)
 fi
 NODE_BIN_PATH=$(command -v node)
 cat > "$INSTALL_DIR/.env" <<EOF
@@ -261,8 +306,26 @@ PORT=$PORT
 NODE_BIN=$NODE_BIN_PATH
 PYTHON_BIN=$INSTALL_DIR/.venv/bin/python
 EOF
+if [ -n "$EXTRA_ENV" ]; then
+  printf '%s\n' "$EXTRA_ENV" >> "$INSTALL_DIR/.env"
+fi
 chmod 600 "$INSTALL_DIR/.env"
 info "配置已写入（SOLVER_TOKEN 长度 ${#TOKEN}）"
+
+# 内核注册表只保留 3 个版本：上一版（回滚）/ 当前（激活）/ 下一版（更新候选）。
+# 命令行安装也走和面板一样的收敛逻辑，避免版本目录无限堆积。
+if ! (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" -c \
+      "import kernels; kernels.after_install('$VERSION')" >>"$LOG_FILE" 2>&1); then
+  warn "内核版本收敛失败（不影响本次安装），详见 $LOG_FILE"
+fi
+
+# ---------- 自定义代理节点（升级时不覆盖用户已填的内容） ----------
+if [ ! -f "$INSTALL_DIR/custom_proxies.txt" ]; then
+  if [ -f "$INSTALL_DIR/custom_proxies.txt.example" ]; then
+    cp "$INSTALL_DIR/custom_proxies.txt.example" "$INSTALL_DIR/custom_proxies.txt"
+    info "已生成自定义代理模板：$INSTALL_DIR/custom_proxies.txt（按需填入自己的节点）"
+  fi
+fi
 
 # ---------- systemd ----------
 USE_SYSTEMD=0
@@ -321,14 +384,16 @@ else
   info "未启用 systemd。手动启动命令：cd $INSTALL_DIR && .venv/bin/python -u host_app.py"
 fi
 
-# ---------- 可选：预热代理池 ----------
-if confirm "现在预热中国代理池？首次约需 1~2 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
-  step "预热代理池（抓取公开代理列表并逐个验证小米 t=7）"
-  if (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
+# ---------- 可选：立即验证用户已添加的节点 ----------
+# 项目不内置也不抓取任何公开代理列表；这里只验证用户自己在面板/文件里填的节点。
+if confirm "现在立即验证你已添加的代理节点？（还没添加节点可选 N，装好后到面板添加）" "N" PREWARM_PROXY; then
+  step "验证用户节点（逐个发真实请求，只保留 t=7 可用出口）"
+  if (cd "$VERSION_DIR" && SOLVER_HOME="$INSTALL_DIR" CUSTOM_PROXIES_FILE="$INSTALL_DIR/custom_proxies.txt" \
+        "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
     PROXY_COUNT=$(grep -cve '^[[:space:]]*$' "$INSTALL_DIR/cn_proxies.txt" 2>/dev/null || echo 0)
-    info "代理池预热完成，当前可用代理：${PROXY_COUNT} 个"
+    info "验证完成，当前可用代理：${PROXY_COUNT} 个（为 0 表示尚未添加节点或节点暂不可用）"
   else
-    warn "代理池预热失败（免费代理源不稳定，服务运行后会自动重试），详见 $LOG_FILE"
+    warn "节点验证失败（节点可能暂时不可用，服务运行后会自动重试），详见 $LOG_FILE"
   fi
 fi
 
@@ -356,6 +421,13 @@ else
 fi
 info "健康检查：http://127.0.0.1:${PORT}/health → ${HEALTH_TEXT}"
 info "访问令牌 SOLVER_TOKEN：${TOKEN}"
+if [ -n "$PUBLIC_IP" ]; then
+  info "管理面板：http://${PUBLIC_IP}:${PORT}/   （浏览器打开，用上面的令牌登录）"
+else
+  info "管理面板：http://<服务器IP>:${PORT}/   （浏览器打开，用上面的令牌登录）"
+fi
+info "内核版本：$VERSION（面板「内核版本」里可回滚上一版 / 更新下一版，切换不重启服务）"
+info "版本策略：只保留 3 个版本（上一版 / 当前 / 下一版），其余自动清理"
 printf '\n'
 info "填到 Cloudflare Worker 的变量/密钥（或调用方配置）："
 info "  CAPTCHA_PROVIDER = selfhosted"
@@ -367,8 +439,10 @@ fi
 info "  CAPTCHA_API_KEY   = ${TOKEN}"
 info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 1003），请使用上面的域名形式（sslip.io 会把 IP 解析回你的服务器；也可换成自己的域名 + A 记录）。"
 printf '\n'
-info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 1~2 分钟），期间失败属于正常现象。"
-info "升级：再次运行同一行安装命令即可（自动保留 .env / models / 代理池 / 日志）。"
+warn "本项目不内置任何代理来源或节点，作者也不提供代理。请自行到管理面板「代理节点」填入自己的 SOCKS5 节点，或在「代理订阅」添加订阅；未添加节点前求解接口会失败。"
+info "也可编辑 $INSTALL_DIR/custom_proxies.txt（每行 host:port），节点会被优先使用并保底保留；首次调用 /xiaomi/checkin-token 会自动验证一次。"
+info "升级：再次运行同一行安装命令即可（安装新内核版本但不会自动切换；保留 .env / models / 代理池 / 自定义节点 / 订阅 / 日志 / 当前激活版本）。"
+info "面板功能：代理节点、代理订阅、打码日志、设置、内核版本热切换都在管理面板里完成。"
 info "安装日志：$LOG_FILE"
 warn "请妥善保管 SOLVER_TOKEN，不要发给他人；不要把 .env 或服务器 IP 提交到仓库。"
 printf '==========================================\n\n'

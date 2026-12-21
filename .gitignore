@@ -13,12 +13,18 @@ venv/
 node_modules/
 npm-debug.log*
 
-# 运行时生成文件：模型权重、代理池、日志
+# 运行时生成文件：模型权重、代理池、日志、版本化内核与面板配置
 models/*
 !models/.gitkeep
 cn_proxies.txt
 cn_proxies.lock
+custom_proxies.txt
 logs/
+kernels/
+config/
+
+# 测试临时目录
+.test_tmp/
 
 # 调试产物与系统文件
 last_fail.png

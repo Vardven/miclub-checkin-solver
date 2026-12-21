@@ -18,19 +18,74 @@ curl -fsSL https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/
 wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/install.sh | bash
 ```
 
-不是 root 账号时用 `... | sudo bash`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出健康检查结果、`SOLVER_TOKEN` 以及 Cloudflare Worker 需要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
+不是 root 账号时用 `... | sudo bash`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 安装一个内核版本 → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出**管理面板地址**、`SOLVER_TOKEN` 以及 Cloudflare Worker 需要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
 
 安装过程中会询问（均有默认值，直接回车即可）：
 
 | 询问 | 默认值 | 说明 |
 |---|---|---|
-| 安装目录 | `/opt/miclub-checkin-solver` | 已有安装会自动识别为升级，保留 `.env`、`models/`、代理池与日志 |
+| 安装目录 | `/opt/miclub-checkin-solver` | 已有安装会自动识别为升级，保留 `.env`、`models/`、代理池、日志、已装内核版本与当前激活版本 |
 | 服务端口 | `8880` | 会检查端口是否被占用 |
 | 访问令牌 `SOLVER_TOKEN` | 随机 64 位 hex | 自定义则输入 16 位以上字符串 |
 | 配置 systemd 开机自启并启动 | `Y` | 没有 systemd 的环境会跳过 |
-| 现在预热中国代理池（约 1~2 分钟） | `N` | 选 N 则首次调用 `/xiaomi/checkin-token` 时自动刷新 |
+| 现在预热中国代理池（约 3~8 分钟） | `N` | 选 N 则首次调用 `/xiaomi/checkin-token` 时自动刷新 |
 
 非交互场景可以用环境变量跳过询问：`INSTALL_DIR`、`PORT`、`SOLVER_TOKEN`、`ENABLE_SYSTEMD=y|n`、`PREWARM_PROXY=y|n`、`BRANCH`、`NODE_VERSION`。
+
+## 管理面板与内核版本
+
+安装结束时脚本会输出面板地址，例如：
+
+```
+管理面板：http://<SERVER_IP>:8880/   （浏览器打开，用安装时输出的 SOLVER_TOKEN 登录）
+内核版本：main-1a2b3c4d（可在面板「内核版本」里切换/回滚，切换不重启服务）
+```
+
+浏览器打开后输入 `SOLVER_TOKEN` 登录（令牌换成 HttpOnly 签名 cookie，页面不回显明文）。面板与打码功能是**分离**的：
+
+- **面板 / 网关**（`host_app.py`）：常驻进程，负责鉴权、面板、内核注册表、日志、代理池状态、订阅。切换内核版本**不重启它**，systemd 单元不变。
+- **内核**（`kernels/<版本>/`）：自包含目录，含 `run_checkin.mjs`、`key.py`、`kernel_solve.py`、`refresh_proxies.py` 与 `kernel.json`；全部以子进程调用。每次请求按 `config/active_kernel.json` 的指针解析版本，所以切换对下一个请求立即生效，在途请求仍用原版本。
+- **跨版本共享**：`config/`、`cn_proxies.txt`、`custom_proxies.txt`、`logs/`、`models/`、`node_modules/`。版本目录里对后两者用软链，避免重复占磁盘。
+
+**只保留 3 个内核版本**：`上一版（可回滚）/ 当前（激活）/ 下一版（可更新）`，其余版本目录与专属参数自动清理。装新版本时它成为「下一版」并替换旧的下一版；激活下一版时当前版变成上一版；回滚上一版时，回滚前的当前版变成下一版，可以随时再更新回去。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
+
+内核有更新时有两种方式拿到新版本，都会装成**新版本目录但不会自动激活**：① 在面板「内核版本」页填分支名点「检查并安装新内核」；② 再次运行同一行安装命令。当前用的版本保持不变，确认新内核正常后再到面板点「更新下一版」，出问题点「回滚上一版」。
+
+面板左侧 7 个分类页：
+
+| 分类 | 内容 |
+|---|---|
+| 概览 | 当前内核、今日求解次数/成功率/平均耗时、代理池、最近求解记录 |
+| 内核版本 | 3 个版本槽位、启用/回滚/更新、检查并安装新内核、按版本专属参数 |
+| 代理节点 | 自定义节点增删改与启停、代理池状态表（来源 / 最近成功 / 临时降权）、立即刷新与进度 |
+| 代理订阅 | 订阅 URL 增删改、拉取间隔、上次拉取时间与节点数/失败原因、立即拉取、节点预览 |
+| 打码日志 | 求解记录 / 服务日志 / 代理日志三类切换、关键字与结果筛选、实时跟随、下载、清空 |
+| 设置 | 访问安全（对外开放 / 仅本机 + SSH 隧道 / IP 白名单）、当前内核参数 |
+| 关于 | 版本、AGPL-3.0 与源码链接 |
+
+面板 API（均需鉴权，浏览器用 cookie，程序仍可用 `X-Auth-Token`）：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/status`、`/api/metrics` | 内核状态、成功率/耗时趋势、代理池 |
+| GET | `/api/settings` | 全局安全设置、当前内核参数、订阅周期 |
+| POST | `/api/settings` | 写安全设置（`securityMode` / `ipWhitelist`） |
+| GET | `/api/kernels` | 3 个版本槽位、已装版本列表与激活版本 |
+| POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 / 更新 |
+| POST | `/api/kernels/install` | `{branch}` 从 GitHub 拉取该分支内核文件装成新版本（默认不激活） |
+| GET/POST | `/api/kernels/<版本>/params` | 读写该版本专属参数 |
+| DELETE | `/api/kernels/<版本>` | 删除非激活版本 |
+| GET | `/api/proxies`、`/api/proxies/custom` | 代理池状态 / 自定义节点原文 |
+| POST | `/api/proxies/custom` | `{text}` 覆盖保存自定义节点 |
+| POST | `/api/proxies/refresh` | 立即刷新代理池 |
+| GET | `/api/subscriptions` | 订阅列表、间隔、缓存节点 |
+| POST | `/api/subscriptions`、`/api/subscriptions/interval`、`/api/subscriptions/pull` | 新增订阅 / 设置周期 / 拉取全部 |
+| POST | `/api/subscriptions/<id>/refresh`、`/api/subscriptions/<id>/toggle` | 单项拉取 / 启停 |
+| DELETE | `/api/subscriptions/<id>` | 删除订阅 |
+| GET | `/api/logs?type=&q=&result=`、`/api/logs/runs` | 日志查询（runs / service / proxy） |
+| GET | `/api/logs/stream?type=`、`/api/logs/download?type=` | SSE 实时跟随 / 下载 |
+| DELETE | `/api/logs?type=` | 清空该类日志 |
+| POST | `/api/login`、`/api/logout` | 令牌换 cookie / 退出 |
 
 ## 工作原理
 
@@ -38,22 +93,26 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 调用方 (如 Cloudflare Worker)
    │  POST /xiaomi/checkin-token   (X-Auth-Token)
    ▼
-host_app.py (Python 标准库 HTTP 服务，端口 8880)
+host_app.py (面板 + API 网关，常驻进程，端口 8880)
+   ├─ 按 config/active_kernel.json 解析激活内核目录 kernels/<版本>/
    ├─ 从 cn_proxies.txt 选一个可用中国大陆 SOCKS5 代理（偏好最近成功的，暂时标记坏代理）
-   ├─ node run_checkin.mjs <代理> <k> <locale> <timeoutMs>
+   ├─ node kernels/<版本>/run_checkin.mjs <代理> <k> <locale> <timeoutMs>
    │      ├─ curl 经代理 POST 小米 /captcha/v2/data 申请挑战（要求 t=7 极验点选）
    │      ├─ 无头 Chromium 经同一代理打开 static-verify.sec.xiaomi.com 的验证页
-   │      ├─ python3 key.py <图标图片URL>  ──▶ bili_ticket_gt_python.ClickPy 算点击坐标
+   │      ├─ python3 kernels/<版本>/key.py <图标图片URL>  ──▶ bili_ticket_gt_python.ClickPy 算点击坐标
    │      ├─ Playwright 模拟鼠标按顺序点选并提交
    │      └─ 监听小米 verify 响应 / /captcha/status?code=0&flag=... 拿到签到 token
-   ├─ 失败时在总预算内多轮重试；代理不可用时触发 refresh_proxies.py 刷新代理池
-   └─ 返回 {success, token, proxy, elapsedMs} 或 {success:false, error, tried}
+   ├─ 失败时在总预算内多轮重试；代理不可用时触发 kernels/<版本>/refresh_proxies.py 刷新代理池
+   └─ 返回 {success, token, proxy, elapsedMs, version} 或 {success:false, error, tried}
 
-POST /solve  ──▶ host_app.py 直接用 ClickPy / SlidePy 识别极验 challenge 并返回 validate/seccode
+POST /solve  ──▶ python kernels/<版本>/kernel_solve.py <gt> <challenge>（ClickPy / SlidePy）返回 validate/seccode
+
+所有内核调用都是子进程，路径由激活版本决定，因此面板可以热切换版本而无需重启服务。
 ```
 
 - 小米按请求出口 IP 决定验证类型：中国大陆出口为 `t=7` 极验点选，境外出口（如 Cloudflare Worker）为 `t=4` reCAPTCHA Enterprise。因此本服务通过中国大陆代理去申请挑战并走完验证，调用方不需要自己处理 t=4。
-- 代理池来自公开免费 SOCKS5 列表，可用率很低且易失效；`refresh_proxies.py` 会对候选代理逐个发真实 `/captcha/v2/data` 请求，只保留返回 `t=7` 的出口。
+- **本项目不内置任何代理来源或代理节点，作者也不提供代理。** 代理池只来自用户自己添加的节点：`custom_proxies.txt`（或 `CUSTOM_PROXIES` 环境变量）、面板「代理订阅」拉取并缓存的节点，以及上一轮存活的节点。程序**不会抓取任何公开免费代理列表**。
+- `refresh_proxies.py` 只负责对这些用户节点逐个发真实 `/captcha/v2/data` 请求做筛查，保留返回 `t=7` 的出口；节点可用性取决于你自己添加的节点质量，详见「自定义代理节点」与「代理订阅」。
 
 ## 接口
 
@@ -61,7 +120,7 @@ POST /solve  ──▶ host_app.py 直接用 ClickPy / SlidePy 识别极验 chal
 
 | 方法 | 路径 | 请求体（JSON） | 返回 |
 |---|---|---|---|
-| GET | `/health` | - | `{ok, warm, proxies}`（无需鉴权） |
+| GET | `/health` | - | `{ok, warm, proxies, activeVersion}`（无需鉴权） |
 | POST | `/solve` | `{gt, challenge, pageUrl?, userAgent?}` | `{success, type, challenge, validate, seccode, elapsed_ms}` |
 | POST | `/xiaomi/checkin-token` | `{k?, locale?, timeoutMs?}` | 成功 `{success:true, token, proxy, elapsedMs}`；失败 `{success:false, error, tried:[{proxy,error,ms}]}` |
 
@@ -119,7 +178,7 @@ sed -i "s/^SOLVER_TOKEN=.*/SOLVER_TOKEN=$(openssl rand -hex 32)/" .env
 python -u host_app.py
 ```
 
-> 首次请求 `/xiaomi/checkin-token` 会自动触发代理刷新（约 1~2 分钟），期间接口会返回失败提示；可手动运行 `python3 refresh_proxies.py` 预热 `cn_proxies.txt`。
+> 首次请求 `/xiaomi/checkin-token` 会自动验证一次你已添加的节点（耗时取决于节点数量），期间接口可能返回失败提示；**尚未添加任何节点时求解会失败**，请先到面板「代理节点」或「代理订阅」添加。
 
 systemd 单元示例（路径按实际修改，`WorkingDirectory` 必须是仓库根目录，模型会下载到其下的 `models/`）：
 
@@ -148,24 +207,66 @@ cp .env.example .env   # 修改 SOLVER_TOKEN
 docker compose up -d --build
 ```
 
-镜像基于 `ubuntu:24.04`，会安装 Python 3.12、Node 20 和 Playwright Chromium 依赖；`models/` 和 `logs/` 挂载到宿主机。
+镜像基于 `ubuntu:24.04`，会安装 Python 3.12、Node 20 和 Playwright Chromium 依赖；`models/` 和 `logs/` 挂载到宿主机。Docker 场景下自定义节点直接写在 `.env` 的 `CUSTOM_PROXIES` 里即可（无需挂文件）。
 
 ## 配置
+
+面板「内核版本 → 版本专属参数」里的设置由网关在启动内核子进程时注入环境变量，**优先于 `.env` 里的同名变量；`.env` 又优先于代码默认值**。按版本隔离，参数改动即时生效。
 
 | 环境变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `SOLVER_TOKEN` | 是 | - | API 访问令牌（`X-Auth-Token`）；也可写在同目录 `.env` |
 | `PORT` | 否 | `8880` | HTTP 监听端口 |
 | `NODE_BIN` | 否 | `node` | Node 可执行文件路径 |
-| `PYTHON_BIN` | 否 | 当前解释器 | 调 `key.py` / `refresh_proxies.py` 用的 Python |
+| `PYTHON_BIN` | 否 | 当前解释器 | 调内核目录里 `key.py` / `kernel_solve.py` / `refresh_proxies.py` 用的 Python |
 | `PROXY_LOG` | 否 | `logs/cn_proxies.log` | 代理刷新日志 |
 | `XIAOMI_K` | 否 | 小米 H5 公共 k 值 | 小米验证公共参数（不是密钥） |
+| `CUSTOM_PROXIES` | 否 | 空 | 自定义节点，逗号 / 空格 / 分号分隔；与 `custom_proxies.txt` 合并生效 |
+| `CUSTOM_PROXIES_FILE` | 否 | `custom_proxies.txt` | 自定义节点文件路径 |
+| `CONFIG_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/config` 的超时（秒）；代理普遍较慢，不建议低于 12 |
+| `DATA_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/data` 的超时（秒） |
+| `CN_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `8` | 订阅节点 config 阶段 / data 阶段并发数 |
+| `SAMPLE_SIZE` | 否 | `900` | 订阅节点每轮参与筛查的上限，防止大订阅拖慢整轮 |
+
+面板「设置」页还能改**访问安全**：`securityMode`（`all` 对外开放 / `localhost` 仅本机 / `whitelist` IP 白名单）与 `ipWhitelist`，存在 `config/settings.json`。它**只限制管理面板与 `/api/` 管理接口**，两个签到求解接口不受影响，收紧面板不会打断调用方；本机 127.0.0.1 始终允许，避免把自己锁在外面。公网部署建议「仅本机 + SSH 隧道」或反向代理 + HTTPS。
+
+### 代理订阅
+
+面板「代理订阅」页可以填**你自己**的订阅链接、设置拉取间隔（默认 30 分钟）、手动立即拉取、启停与删除订阅、预览解析出的节点。仓库与安装脚本**不预置任何订阅链接**。拉取后的节点写入 `config/subscription_nodes.txt`，由激活内核的 `refresh_proxies.py` 作为**筛查候选**——订阅节点不保底入池，仍需通过 `reCAPTCHA=false` 且 `t=7` 验证。
+
+- 支持纯文本 `ip:port`、Clash YAML（`server` + `port`）、base64 三种格式。
+- 订阅配置存 `config/subscriptions.json`（含每个订阅的上次拉取时间、节点数、失败原因），不在仓库里。
+- 拉取只允许 http/https 公网地址、10 秒超时、2MB 上限、禁止重定向与内网/环回/保留地址（防 SSRF），解析结果也会过滤内网 IP。
+
+### 自定义代理节点
+
+本项目不内置任何代理节点，请自行添加。一键安装会生成空的 `custom_proxies.txt` 模板（升级重装不会覆盖）：
+
+```bash
+cp custom_proxies.txt.example custom_proxies.txt   # 手动部署时
+vim /opt/miclub-checkin-solver/custom_proxies.txt
+```
+
+```
+# 每行一个，host:port；支持 socks5:// 前缀、空行与 # 注释
+1.2.3.4:1080
+socks5://5.6.7.8:2000
+```
+
+- 只支持**无认证**的 SOCKS5（Playwright 侧无法透传用户名密码），节点需为大陆出口，否则拿不到 `t=7`。
+- 每次刷新时自定义节点**优先做完整验证**（`reCAPTCHA=false` 且 `t=7`），通过验证的排在代理池最前面。
+- 即使本轮验证没通过，自定义节点也**保底写入** `cn_proxies.txt`，避免节点临时失效时中继无代理可用；失效节点由服务端的临时降权机制处理。
+- Docker / 不想编辑文件时，可在 `.env` 写 `CUSTOM_PROXIES=1.2.3.4:1080,5.6.7.8:2000`；两种方式会合并去重。
+- 改完无需重启，等下次刷新（默认 30 分钟）或手动跑 `.venv/bin/python refresh_proxies.py` 立即生效。
+- 也可以直接在**面板「代理节点」页**编辑节点、查看代理池状态（来源 / 最近成功 / 临时降权）、点「立即刷新代理池」并查看进度；效果和编辑文件一致。
 
 运行时文件（均已在 `.gitignore` 忽略，**不要提交这些，尤其不要提交 `.env`**）：
 
-- `cn_proxies.txt`：可用中国大陆代理列表，由 `refresh_proxies.py` 写入
+- `cn_proxies.txt`：用户添加的节点经筛查后生成的可用代理池，由 `refresh_proxies.py` 写入
+- `custom_proxies.txt`：用户自定义节点（从 `custom_proxies.txt.example` 复制后编辑）
+- `config/subscriptions.json`、`config/subscription_nodes.txt`、`config/settings.json`：订阅配置、订阅节点缓存、面板安全设置
 - `models/`：ClickPy 的 ONNX 模型（`yolov11n_captcha.onnx`、`siamese.onnx`）
-- `logs/`：代理刷新日志
+- `logs/`：服务日志、代理刷新日志、结构化求解记录 `runs.jsonl`（面板「打码日志」页可筛选 / 实时跟随 / 下载 / 清空）
 
 ## 安全提示
 
@@ -184,13 +285,37 @@ miclub-checkin-solver/
 ├── .gitignore
 ├── requirements.txt         # Python 依赖
 ├── package.json / package-lock.json
-├── host_app.py              # HTTP 服务（/solve、/xiaomi/checkin-token、代理管理）
-├── key.py                   # 调 ClickPy 算图标点击坐标
-├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token
-├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理
-├── install.sh               # 一键安装脚本（Ubuntu 24.04）
+├── host_app.py              # 面板 + API 网关（常驻，鉴权/日志/代理池状态/版本注册）
+├── kernels.py               # 内核注册表、3 版本槽位、按版本参数、全局设置、子进程环境
+├── subscriptions.py          # 代理订阅拉取/解析/缓存/周期任务（SSRF 防护）
+├── kernel_solve.py          # /solve 的一次性内核（复制到各版本目录）
+├── key.py                   # 调 ClickPy 算图标点击坐标（内核文件）
+├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token（内核文件）
+├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理（内核文件）
+├── static/                  # 管理面板前端
+├── install.sh               # 一键安装脚本（版本化安装，Ubuntu 24.04）
 ├── Dockerfile
 └── docker-compose.yml
+```
+
+安装后（由 `install.sh` 生成，均已在 `.gitignore` 忽略）：
+
+```
+<安装目录>/
+├── kernels/<版本>/         # 每个版本一份内核代码 + kernel.json + 依赖软链
+├── kernels/<版本>/         # 最多 3 个版本：上一版 / 当前 / 下一版
+├── config/
+│   ├── active_kernel.json   # version / previous / next 三个槽位（原子写入）
+│   ├── kernels/<版本>.json   # 该版本专属参数
+│   ├── settings.json         # 面板访问安全设置
+│   ├── subscriptions.json    # 订阅列表与状态
+│   └── subscription_nodes.txt# 订阅节点缓存（筛查候选）
+├── cn_proxies.txt           # 用户节点筛查结果
+├── custom_proxies.txt       # 自定义节点（升级不覆盖）
+├── logs/runs.jsonl          # 结构化求解记录（面板日志与成功率来源）
+├── logs/service.log、logs/cn_proxies.log
+├── .venv/  node_modules/  models/
+└── .env
 ```
 
 ## 第三方组件与许可证
@@ -202,8 +327,9 @@ miclub-checkin-solver/
 | [bili_ticket_gt_python](https://github.com/Amorter/biliTicker_gt) | 0.3.3 | **AGPL-3.0** | 极验 v3 滑块/点选识别库（Rust/Python 绑定 + ONNX 模型，模型首次运行时从 modelscope 下载）。本服务的 `key.py`、`/solve` 直接调用它 |
 | [playwright](https://github.com/microsoft/playwright) | 1.66.x | Apache-2.0 | 无头浏览器自动化，操作小米验证页 |
 | Chromium | 随 Playwright 安装 | BSD-style 等开源许可 | Playwright 下载的浏览器 |
-| [cryptography](https://github.com/pyca/cryptography) | >=41 | Apache-2.0 / BSD | 仅 `refresh_proxies.py` 用于构造小米 data 请求做代理探测 |
-| 公开免费代理列表 | - | 各列表站点条款 | proxifly / proxyscrape / geonode / TheSpeedX 等，仅用于代理发现 |
+| [cryptography](https://github.com/pyca/cryptography) | >=41 | Apache-2.0 / BSD | 仅 `refresh_proxies.py` 用于构造小米 data 请求做节点验证 |
+
+本项目不随附任何第三方代理列表、订阅地址或节点数据，相关许可与可用性由添加节点的用户自行负责。
 
 ### bili_ticket_gt_python 作者的额外声明（摘自其 README，请一并遵守）
 
@@ -218,5 +344,5 @@ miclub-checkin-solver/
 
 - 本项目仅供个人学习、技术研究与辅助无障碍使用，**禁止任何商业用途**，禁止用于违法犯罪、黑灰产或绕过网站安全机制攻击他人。
 - 本项目与小米、极验（GeeTest）官方无关；使用自动化完成小米社区任务可能违反相关平台规则，存在账号被限制、成长值清零等风险，一切后果由使用者自行承担。
-- 免费代理池来自公开互联网，不保证可用性、速度与安全性；请自行评估代理带来的隐私与安全风险。
+- 作者不提供任何代理、订阅或节点；节点由使用者自行添加，其可用性、合法性、速度与安全性由使用者自行评估并承担全部责任。
 - 本项目按「现状」提供，不附带任何明示或暗示的担保。

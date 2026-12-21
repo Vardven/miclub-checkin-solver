@@ -19,6 +19,7 @@ const N = '0xaf17cd2e4b8043f0581f3933570b6e83ed1a6e661105508449c4b31b12483ac7f15
 const pub = crypto.createPublicKey({ key: { kty: 'RSA', n: Buffer.from(BigInt(N).toString(16).padStart(512, '0'), 'hex').toString('base64url'), e: 'AQAB' }, format: 'jwk' });
 const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890!@#$%^&*()-=_+~`{}[]|:<>?/.';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 const DEBUG = !!process.env.DEBUG;
 const started = Date.now();
 const remain = () => Math.max(500, TOTAL_MS - (Date.now() - started));
@@ -50,7 +51,7 @@ async function attempt(px) {
   const raw = curlThrough(px, dataUrl, makeBody(), ['user-agent: ' + UA, 'origin: https://web.vip.miui.com', 'referer: https://web.vip.miui.com/', 'x-requested-with: com.xiaomi.vipaccount']);
   let j;
   try { j = JSON.parse(raw); } catch { throw Object.assign(new Error('data 非 JSON: ' + raw.slice(0, 120)), { stage: 'data' }); }
-  const cu = j && j.data && j.data.url;
+  const cu = j && ((j.data && j.data.url) || (j.entity && j.entity.url));
   if (!cu) throw Object.assign(new Error('data 无 url: ' + raw.slice(0, 160)), { stage: 'data' });
   const u = new URL(cu);
   const t = Number(u.searchParams.get('t') || 0);
@@ -60,23 +61,32 @@ async function attempt(px) {
   try {
     const ctx = await browser.newContext({ proxy: { server: 'socks5://' + px }, userAgent: UA, viewport: { width: 400, height: 800 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, locale: 'zh-CN' });
     const page = await ctx.newPage();
-    let verifyBody = null;
+    let verifyBody = null;      // 只接受 commit 之后的成功响应，避免失败响应抢跑
+    let lastVerifyBody = '';    // 最近一次响应原文，失败时用于诊断
     let statusToken = null;
     let ajaxInfo = '';
     let clickFailed = '';
     let committed = false;
+    const recordVerify = (text) => {
+      if (!committed) return;
+      lastVerifyBody = text;
+      try {
+        const v = JSON.parse(text);
+        if (v && v.code === 0 && v.data && v.data.result && v.data.token) verifyBody = text;
+      } catch {}
+    };
     const grabStatus = (u) => {
       if (!u || !/captcha\/status\?/.test(u)) return;
       try {
         const q = new URL(u).searchParams;
-        if (q.get('code') === '0' && q.get('flag')) statusToken = decodeURIComponent(q.get('flag'));
+        if (q.get('code') === '0' && q.get('flag')) statusToken = q.get('flag');
       } catch {}
     };
     await page.route('**/captcha/v2/gt/dk/verify**', async (route) => {
       try {
         const resp = await route.fetch();
         const text = await resp.text();
-        verifyBody = text;
+        recordVerify(text);
         await route.fulfill({ response: resp, body: text });
       } catch (e) {
         await route.continue().catch(() => {});
@@ -102,7 +112,7 @@ async function attempt(px) {
         } catch {}
       }
       if (/verify\.sec\.xiaomi\.com\/captcha\/v2\/(gt\/dk\/verify|recaptcha\/verify)/.test(url)) {
-        try { verifyBody = await resp.text(); } catch {}
+        try { recordVerify(await resp.text()); } catch {}
       }
     });
     await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(25000, remain()) });
@@ -137,9 +147,10 @@ async function attempt(px) {
     if (clickFailed) throw Object.assign(new Error('极验点选未通过：' + clickFailed), { stage: 'verify' });
     if (!verifyBody) {
       const m = page.url().match(/[?&]flag=([^&]+)/);
-      if (m && /code=0/.test(page.url())) return { success: true, token: decodeURIComponent(m[1]) };
+      if (m && /code=0/.test(page.url())) return { success: true, token: safeDecode(m[1]) };
       if (DEBUG) await page.screenshot({ path: path.join(os.tmpdir(), 'last_fail.png') }).catch(() => {});
-      throw Object.assign(new Error('未等到小米 verify 响应' + (ajaxInfo ? '（ajax: ' + ajaxInfo + '）' : '')), { stage: 'verify' });
+      const detail = lastVerifyBody ? `（verify: ${lastVerifyBody.slice(0, 160)}）` : (ajaxInfo ? `（ajax: ${ajaxInfo}）` : '');
+      throw Object.assign(new Error('未等到小米 verify 响应' + detail), { stage: 'verify' });
     }
     let vj; try { vj = JSON.parse(verifyBody); } catch { throw Object.assign(new Error('verify 非 JSON: ' + verifyBody.slice(0, 120)), { stage: 'verify' }); }
     const d = (vj && vj.data) || {};
