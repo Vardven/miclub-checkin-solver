@@ -42,10 +42,12 @@ sys.modules.update(mods)
 import refresh_proxies as rp  # noqa: E402
 
 failed = 0
+total = 0
 
 
 def check(name, got, expected):
-    global failed
+    global failed, total
+    total += 1
     ok = got == expected
     failed += 0 if ok else 1
     print(("PASS" if ok else "FAIL"), name, "->", repr(got), "(expected", repr(expected), ")")
@@ -107,5 +109,40 @@ check("no duplicates",
 check("verified only",
       rp.compose_output(["a:1", "b:2"], []), ["a:1", "b:2"])
 
-print("TOTAL", len(NORM) + 3 + 4 + 4, "FAILED", failed)
+# 回归：完整跑一次 main（全部网络与验证函数 mock 掉），
+# 确保 data 阶段写进代理池的只有地址字符串，不会把 data_is_t7 的布尔返回值混进去。
+tmpd2 = tempfile.mkdtemp(prefix="solver-main-")
+saved2 = {k: os.environ.get(k) for k in ("CUSTOM_PROXIES_FILE", "CUSTOM_PROXIES")}
+_state = (rp.OUT, rp.LOCK, rp.fetch, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE)
+try:
+    rp.OUT = os.path.join(tmpd2, "cn_proxies.txt")
+    rp.LOCK = os.path.join(tmpd2, "cn_proxies.lock")
+    custom_path = os.path.join(tmpd2, "custom.txt")
+    with open(custom_path, "w") as f:
+        f.write("1.2.3.4:1080\n")
+    os.environ["CUSTOM_PROXIES_FILE"] = custom_path
+    os.environ.pop("CUSTOM_PROXIES", None)
+    rp.SAMPLE_SIZE = 0
+    rp.fetch = lambda url: "5.6.7.8:2000\n9.9.9.9:3000\n"
+    rp.config_ok = lambda px, timeout=None: True
+    rp.data_is_t7 = lambda px, timeout=None: True
+    rp.main()
+    try:
+        with open(rp.OUT) as f:
+            lines = [l.strip() for l in f if l.strip()]
+    except OSError:
+        lines = []
+    check("main writes only proxy strings", all(rp.normalize_proxy(l) == l for l in lines) and bool(lines), True)
+    check("main keeps custom node", "1.2.3.4:1080" in lines, True)
+    check("main adds verified free node", "5.6.7.8:2000" in lines, True)
+finally:
+    (rp.OUT, rp.LOCK, rp.fetch, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE) = _state
+    for k, v in saved2.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    shutil.rmtree(tmpd2, ignore_errors=True)
+
+print("TOTAL", total, "FAILED", failed)
 sys.exit(1 if failed else 0)

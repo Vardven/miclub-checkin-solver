@@ -307,7 +307,7 @@ def main():
                         passed.append(px)
         log("testing t=7 data for", len(passed), "config-passed")
         with cf.ThreadPoolExecutor(max_workers=DATA_WORKERS) as ex:
-            for px in ex.map(data_is_t7, passed):
+            for px in ex.map(lambda p: p if data_is_t7(p) else None, passed):
                 if px and px not in verified:
                     verified.append(px)
         log("total good (t=7 verified):", len(verified), verified)
