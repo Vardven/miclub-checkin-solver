@@ -10,3 +10,5 @@ services:
       # 首次运行 ClickPy 时自动下载模型到 models/；挂载出来避免重建容器重复下载
       - ./models:/app/models
       - ./logs:/app/logs
+      # 保留激活版本指针与按版本参数，重建容器不丢
+      - ./config:/app/config

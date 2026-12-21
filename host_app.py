@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Self-hosted captcha + Xiaomi miverify relay service (runs on the host, port 8880).
+"""Panel + API gateway for miclub-checkin-solver (control plane).
 
-POST /solve                {gt, challenge, pageUrl, userAgent}  -> GeeTest validate (API solver)
-POST /xiaomi/checkin-token {k?, locale?, timeoutMs?}            -> Xiaomi check-in verify token
-                            (fresh challenge via a mainland-China proxy -> headless Chromium
-                             through the same proxy -> model click -> Xiaomi verify POST -> token)
-GET  /health
+This process is stable: it owns auth, the web panel, the kernel registry, logs and
+proxy-pool state. All solving is delegated to the active kernel directory
+(kernels/<version>/) via subprocesses, so activating another kernel takes effect on
+the next request without restarting this service or touching systemd.
 
-All POST endpoints require X-Auth-Token (SOLVER_TOKEN environment variable or .env file).
+POST /solve                {gt, challenge, pageUrl, userAgent} -> GeeTest validate
+POST /xiaomi/checkin-token {k?, locale?, timeoutMs?}         -> Xiaomi check-in token
+GET  /health                                                (shape preserved)
+GET  /                                                        -> management panel
+
+POST endpoints still require X-Auth-Token (SOLVER_TOKEN), so existing callers
+(Cloudflare Worker etc.) need no changes. The web panel uses a signed HttpOnly cookie.
 """
+import hashlib
 import hmac
 import json
+import mimetypes
 import os
 import random
 import subprocess
@@ -19,27 +26,31 @@ import threading
 import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
-import bili_ticket_gt_python as bt
+import kernels
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = kernels.BASE
 PORT = int(os.environ.get("PORT", "8880"))
 NODE = os.environ.get("NODE_BIN", "node")
 PYTHON_BIN = os.environ.get("PYTHON_BIN", sys.executable or "python3")
-NODE_SCRIPT = os.path.join(BASE, "run_checkin.mjs")
-PROXY_FILE = os.path.join(BASE, "cn_proxies.txt")
-REFRESH_SCRIPT = os.path.join(BASE, "refresh_proxies.py")
-LOG_DIR = os.path.join(BASE, "logs")
+PROXY_FILE = kernels.PROXY_FILE
+LOG_DIR = kernels.LOG_DIR
+STATIC_DIR = os.path.join(BASE, "static")
 PROXY_LOG = os.environ.get("PROXY_LOG", os.path.join(LOG_DIR, "cn_proxies.log"))
-# 小米验证公共 k 值（H5 前端可见，不是密钥）
 XIAOMI_K = os.environ.get("XIAOMI_K", "3dc42a135a8d45118034d1ab68213073")
 PROXY_STALE_SEC = 1800
+COOKIE_TTL = 86400
+STARTED = time.time()
 
 LOCK = threading.Lock()
-SLIDE = None
-CLICK = None
 REFRESHING = False
 REFRESH_GUARD = threading.Lock()
+
+STATE_LOCK = threading.Lock()
+LAST_GOOD = None
+DEAD_UNTIL = {}
+DEAD_TTL_SEC = 900
 
 
 def read_token():
@@ -62,66 +73,6 @@ def log(*args):
     print(time.strftime("[%Y-%m-%d %H:%M:%S]"), *args, flush=True)
 
 
-def get_slide():
-    global SLIDE
-    if SLIDE is None:
-        SLIDE = bt.SlidePy()
-    return SLIDE
-
-
-def get_click():
-    global CLICK
-    if CLICK is None:
-        CLICK = bt.ClickPy()
-    return CLICK
-
-
-def solve_click(gt, challenge):
-    click = get_click()
-    validate = str(click.simple_match_retry(gt, challenge) or "").strip()
-    if not validate:
-        raise RuntimeError("click solver returned empty validate")
-    return {"type": "click", "challenge": challenge, "validate": validate, "seccode": validate + "|jordan"}
-
-
-def solve_slide(gt, challenge):
-    slide = get_slide()
-    last_err = ""
-    for attempt in range(1, 4):
-        try:
-            slide.get_c_s(gt, challenge, None)
-            slide.get_type(gt, challenge, None)
-            c, s, args = slide.get_new_c_s_args(gt, challenge)
-            new_challenge = str(args[0])
-            key = slide.calculate_key(args)
-            w = slide.generate_w(key, gt, new_challenge, c, s)
-            msg, validate = slide.verify(gt, new_challenge, w)
-            validate = str(validate or "").strip()
-            if validate:
-                return {"type": "slide", "challenge": new_challenge, "validate": validate, "seccode": validate + "|jordan"}
-            last_err = "verify msg=%s" % msg
-        except Exception as exc:  # noqa: BLE001
-            last_err = repr(exc)
-        time.sleep(1)
-    raise RuntimeError("slide solve failed: " + last_err)
-
-
-def solve(gt, challenge):
-    with LOCK:
-        log("solve gt=%s challenge=%s" % (gt[:12], challenge[:12]))
-        try:
-            return solve_click(gt, challenge)
-        except Exception as exc:  # noqa: BLE001
-            log("click path failed, trying slide: %r" % (exc,))
-        return solve_slide(gt, challenge)
-
-
-STATE_LOCK = threading.Lock()
-LAST_GOOD = None
-DEAD_UNTIL = {}
-DEAD_TTL_SEC = 900
-
-
 def load_proxies():
     try:
         all_lines = [l.strip() for l in open(PROXY_FILE) if l.strip() and not l.startswith("#")]
@@ -131,7 +82,6 @@ def load_proxies():
     with STATE_LOCK:
         alive = [p for p in all_lines if DEAD_UNTIL.get(p, 0) <= now]
         if not alive:
-            # 全部被暂时标记时给一次机会
             DEAD_UNTIL.clear()
             alive = list(all_lines)
         alive = list(dict.fromkeys(alive))
@@ -167,19 +117,22 @@ def trigger_refresh():
         global REFRESHING
         proc = None
         try:
-            os.makedirs(os.path.dirname(PROXY_LOG), exist_ok=True)
-            with open(PROXY_LOG, "a") as logf:
-                proc = subprocess.Popen([PYTHON_BIN, REFRESH_SCRIPT],
-                                        stdout=logf,
-                                        stderr=subprocess.STDOUT, cwd=BASE)
-            # 等子进程结束再复位，否则 REFRESHING 会一直为 True，watcher 与失败重试永远不再刷新。
-            # 代理抓取有超时上限，这里给 15 分钟兜底（放宽筛查超时后整轮约 5~8 分钟），防止脚本卡死时永久占用刷新锁。
-            try:
-                proc.wait(timeout=900)
-            except subprocess.TimeoutExpired:
-                log("refresh script timed out; killing")
-                proc.kill()
-                proc.wait()
+            kern = kernels.resolve()
+            if not kern:
+                log("no active kernel; skip proxy refresh")
+            else:
+                os.makedirs(os.path.dirname(PROXY_LOG), exist_ok=True)
+                with open(PROXY_LOG, "a") as logf:
+                    proc = subprocess.Popen(
+                        [PYTHON_BIN, kernels.script(kern["version"], "refresh_proxies.py")],
+                        stdout=logf, stderr=subprocess.STDOUT,
+                        cwd=kern["dir"], env=kern["env"])
+                try:
+                    proc.wait(timeout=900)
+                except subprocess.TimeoutExpired:
+                    log("refresh script timed out; killing")
+                    proc.kill()
+                    proc.wait()
         except Exception as exc:  # noqa: BLE001
             log("refresh spawn failed", repr(exc))
         finally:
@@ -205,16 +158,37 @@ def proxy_watcher():
             log("watcher error", repr(exc))
 
 
+def solve(gt, challenge):
+    kern = kernels.resolve()
+    if not kern:
+        return {"success": False, "error": "no active kernel"}
+    try:
+        p = subprocess.run(
+            [PYTHON_BIN, kernels.script(kern["version"], "kernel_solve.py"), gt, challenge],
+            cwd=kern["dir"], env=kern["env"], capture_output=True, text=True, timeout=120)
+        lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
+        res = json.loads(lines[-1]) if lines else {"success": False, "error": "kernel no output: " + (p.stderr or "")[-300:]}
+    except subprocess.TimeoutExpired:
+        res = {"success": False, "error": "kernel solve timeout"}
+    except Exception as exc:  # noqa: BLE001
+        res = {"success": False, "error": repr(exc)[:300]}
+    res["version"] = kern["version"]
+    return res
+
+
 def xiaomi_checkin_token(k, locale, max_total_sec=80.0):
     started = time.time()
+    kern = kernels.resolve()
+    if not kern:
+        return {"success": False, "error": "no active kernel"}, 200
     proxies = load_proxies()
     if not proxies:
         trigger_refresh()
         return {"success": False, "error": "no CN proxies configured yet (refreshing)"}, 200
+    node_script = kernels.script(kern["version"], "run_checkin.mjs")
     tried = []
     dead = set()
-    # 极验点选依赖模型，偶发选错（result: fail）是正常的；同一代理重新申请挑战重试即可，
-    # 所以在总预算内多轮轮询所有存活代理，而不是每个代理只试一次。
+    rounds = 0
     for round_no in range(1, 7):
         if time.time() - started > max_total_sec - 14:
             break
@@ -226,10 +200,12 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0):
             if left < 14:
                 break
             timeout_sec = min(45, int(left))
-            log("xiaomi-token try proxy=%s round=%d budget=%ds" % (px, round_no, timeout_sec))
+            rounds += 1
+            log("xiaomi-token kernel=%s proxy=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
             try:
-                p = subprocess.run([NODE, NODE_SCRIPT, px, k, locale, str(timeout_sec * 1000)],
-                                   cwd=BASE, capture_output=True, text=True, timeout=timeout_sec + 8)
+                p = subprocess.run([NODE, node_script, px, k, locale, str(timeout_sec * 1000)],
+                                   cwd=kern["dir"], env=kern["env"],
+                                   capture_output=True, text=True, timeout=timeout_sec + 8)
                 lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
                 res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
             except subprocess.TimeoutExpired:
@@ -240,16 +216,48 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0):
             log("xiaomi-token result proxy=%s success=%s err=%s ms=%s" % (px, res.get("success"), str(res.get("error", ""))[:120], res.get("elapsedMs")))
             if res.get("success") and res.get("token"):
                 mark_proxy_result(px, ok=True)
-                return {"success": True, "token": res["token"], "proxy": px, "elapsedMs": int((time.time() - started) * 1000)}, 200
+                out = {"success": True, "token": res["token"], "proxy": px,
+                       "elapsedMs": int((time.time() - started) * 1000), "version": kern["version"]}
+                kernels.record_run({"api": "checkin-token", "version": kern["version"], "success": True,
+                                    "proxy": px, "ms": out["elapsedMs"], "attempts": rounds})
+                return out, 200
             if res.get("proxyDead") or res.get("nonCn"):
                 dead.add(px)
                 mark_proxy_result(px, dead=True)
     trigger_refresh()
+    kernels.record_run({"api": "checkin-token", "version": kern["version"], "success": False,
+                        "ms": int((time.time() - started) * 1000), "attempts": rounds,
+                        "error": "all proxies failed", "tried": tried[-6:]})
     return {"success": False, "error": "all proxies failed", "tried": tried}, 200
 
 
+def sign_cookie():
+    exp = int(time.time()) + COOKIE_TTL
+    sig = hmac.new(TOKEN.encode(), str(exp).encode(), hashlib.sha256).hexdigest()
+    return "%d.%s" % (exp, sig)
+
+
+def cookie_ok(raw):
+    if not raw or not TOKEN:
+        return False
+    for part in raw.split(";"):
+        part = part.strip()
+        if not part.startswith("solver_session="):
+            continue
+        val = part.split("=", 1)[1]
+        try:
+            exp_s, sig = val.split(".", 1)
+            exp = int(exp_s)
+        except (ValueError, AttributeError):
+            return False
+        want = hmac.new(TOKEN.encode(), exp_s.encode(), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig, want) and exp > time.time():
+            return True
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "gt-solver/2.0"
+    server_version = "gt-solver/3.0"
     protocol_version = "HTTP/1.1"
 
     def _send(self, code, payload):
@@ -260,13 +268,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_raw(self, code, body, ctype, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
     def _authed(self):
         provided = self.headers.get("X-Auth-Token", "")
-        if not TOKEN or not hmac.compare_digest(provided, TOKEN):
-            log("unauthorized from %s %s" % (self.client_address[0], self.headers.get("User-Agent", "")[:40]))
-            self._send(401, {"success": False, "error": "unauthorized"})
-            return False
-        return True
+        if provided and TOKEN and hmac.compare_digest(provided, TOKEN):
+            return True
+        if cookie_ok(self.headers.get("Cookie", "")):
+            return True
+        log("unauthorized from %s %s" % (self.client_address[0], self.headers.get("User-Agent", "")[:40]))
+        self._send(401, {"success": False, "error": "unauthorized"})
+        return False
 
     def _read_json(self):
         try:
@@ -276,18 +295,80 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {}
 
+    def _serve_static(self, path):
+        rel = "index.html" if path in ("/", "/index.html") else path[len("/static/"):]
+        rel = rel.split("?")[0]
+        target = os.path.normpath(os.path.join(STATIC_DIR, rel))
+        if not target.startswith(STATIC_DIR + os.sep) or not os.path.isfile(target):
+            return self._send_raw(404, b"not found", "text/plain; charset=utf-8")
+        ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
+        with open(target, "rb") as f:
+            body = f.read()
+        self._send_raw(200, body, ctype + ("; charset=utf-8" if ctype.startswith("text/") or "javascript" in ctype else ""),
+                       {"Cache-Control": "no-cache"})
+
+    def _api_get(self, path, q):
+        if path == "/api/status":
+            s = kernels.status()
+            s["uptimeSec"] = int(time.time() - STARTED)
+            s["refreshing"] = REFRESHING
+            s["lastGood"] = LAST_GOOD
+            return self._send(200, s)
+        if path == "/api/metrics":
+            return self._send(200, kernels.metrics())
+        if path == "/api/kernels":
+            return self._send(200, {"success": True, "active": kernels.active_version(),
+                                    "items": kernels.list_kernels()})
+        if path.startswith("/api/kernels/") and path.endswith("/params"):
+            v = path[len("/api/kernels/"):-len("/params")]
+            if not kernels.valid_name(v) or not kernels.kernel_dir(v):
+                return self._send(404, {"success": False, "error": "kernel not found"})
+            return self._send(200, {"success": True, "version": v, "params": kernels.read_params(v),
+                                    "defaults": kernels.DEFAULT_PARAMS})
+        if path == "/api/logs/runs":
+            return self._send(200, {"success": True, "items": kernels.read_runs(
+                limit=q.get("limit", ["200"])[0], query=q.get("q", [""])[0],
+                result=q.get("result", [None])[0], version=q.get("version", [None])[0])})
+        return self._send(404, {"success": False, "error": "not found"})
+
+    def _api_post(self, path, data):
+        if path == "/api/kernels/activate":
+            return self._send(200, kernels.activate(str(data.get("version") or "")))
+        if path.startswith("/api/kernels/") and path.endswith("/params"):
+            v = path[len("/api/kernels/"):-len("/params")]
+            return self._send(200, kernels.write_params(v, data))
+        if path == "/api/proxies/refresh":
+            trigger_refresh()
+            return self._send(200, {"success": True, "refreshing": REFRESHING})
+        return self._send(404, {"success": False, "error": "not found"})
+
     def do_GET(self):  # noqa: N802
-        path = self.path.split("?")[0]
-        if path in ("/health", "/"):
-            try:
-                n = sum(1 for l in open(PROXY_FILE) if l.strip())
-            except OSError:
-                n = 0
-            return self._send(200, {"ok": True, "warm": CLICK is not None, "proxies": n})
+        parsed = urlparse(self.path)
+        path, q = parsed.path, parse_qs(parsed.query)
+        if path == "/health":
+            return self._send(200, {"ok": True, "warm": True, "proxies": kernels.status()["proxies"],
+                                    "activeVersion": kernels.active_version()})
+        if path in ("/", "/index.html") or path.startswith("/static/"):
+            return self._serve_static(path)
+        if path.startswith("/api/"):
+            if not self._authed():
+                return
+            return self._api_get(path, q)
         return self._send(404, {"success": False, "error": "not found"})
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?")[0]
+        if path == "/api/login":
+            data = self._read_json()
+            tok = str(data.get("token") or "")
+            if not TOKEN or not hmac.compare_digest(tok, TOKEN):
+                return self._send(401, {"success": False, "error": "invalid token"})
+            cookie = "solver_session=%s; HttpOnly; SameSite=Strict; Path=/; Max-Age=%d" % (sign_cookie(), COOKIE_TTL)
+            self._send_json_with_headers(200, {"success": True}, {"Set-Cookie": cookie})
+            return
+        if path == "/api/logout":
+            return self._send_json_with_headers(200, {"success": True},
+                                                {"Set-Cookie": "solver_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"})
         if path == "/solve":
             if not self._authed():
                 return
@@ -299,8 +380,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"success": False, "error": "missing gt or challenge"})
                 started = time.time()
                 result = solve(gt, challenge)
-                result["success"] = True
-                result["elapsed_ms"] = int((time.time() - started) * 1000)
+                result.setdefault("elapsed_ms", int((time.time() - started) * 1000))
+                kernels.record_run({"api": "solve", "version": result.get("version"),
+                                    "success": bool(result.get("success")),
+                                    "ms": result.get("elapsed_ms"), "error": result.get("error", "")})
                 return self._send(200, result)
             except Exception as exc:  # noqa: BLE001
                 log("solve error:", repr(exc))
@@ -324,7 +407,29 @@ class Handler(BaseHTTPRequestHandler):
                 log("xiaomi-token error:", repr(exc))
                 traceback.print_exc()
                 return self._send(200, {"success": False, "error": str(exc)[:300]})
+        if path.startswith("/api/"):
+            if not self._authed():
+                return
+            return self._api_post(path, self._read_json())
         return self._send(404, {"success": False, "error": "not found"})
+
+    def do_DELETE(self):  # noqa: N802
+        path = self.path.split("?")[0]
+        if not self._authed():
+            return
+        if path.startswith("/api/kernels/"):
+            return self._send(200, kernels.remove(path[len("/api/kernels/"):]))
+        return self._send(404, {"success": False, "error": "not found"})
+
+    def _send_json_with_headers(self, code, payload, headers):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         return
@@ -337,5 +442,6 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     threading.Thread(target=proxy_watcher, daemon=True).start()
-    log("listening on 0.0.0.0:%d (token %s)" % (PORT, "set" if TOKEN else "MISSING"))
+    log("listening on 0.0.0.0:%d (token %s, active kernel %s)" %
+        (PORT, "set" if TOKEN else "MISSING", kernels.active_version() or "NONE"))
     Server(("0.0.0.0", PORT), Handler).serve_forever()

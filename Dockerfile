@@ -21,6 +21,9 @@ RUN python3 -m venv /opt/venv \
 
 COPY . .
 
+# Docker 版没有 install.sh，直接把仓库里的内核文件注册成一个版本并激活。
+RUN /opt/venv/bin/python -c "import kernels; kernels.register('/app', 'docker', {'branch': 'docker', 'commit': ''}); kernels.activate('docker')"
+
 ENV PORT=8880 \
     NODE_BIN=node \
     PYTHON_BIN=/opt/venv/bin/python \

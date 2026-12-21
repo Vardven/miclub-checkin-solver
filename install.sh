@@ -209,17 +209,57 @@ SRC_DIR=$(find "$TMPD/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
 if [ -z "$SRC_DIR" ] || [ ! -f "$SRC_DIR/host_app.py" ]; then
   die "下载的代码包不完整（缺少 host_app.py）"
 fi
-info "拷贝到 $INSTALL_DIR ..."
+
+# 面板与打码内核分离：面板文件放根目录（升级覆盖），内核文件装成独立版本目录（旧版保留）。
+KERNEL_FILES="run_checkin.mjs key.py kernel_solve.py refresh_proxies.py"
+for f in $KERNEL_FILES; do
+  [ -f "$SRC_DIR/$f" ] || die "下载的代码包不完整（缺少内核文件 $f）"
+done
+KERNEL_HASH=$( (cd "$SRC_DIR" && cat $KERNEL_FILES) | sha256sum | cut -c1-8)
+VERSION="${BRANCH}-${KERNEL_HASH}"
+VERSION=$(printf '%s' "$VERSION" | tr -c 'A-Za-z0-9._-' '-')
+VERSION_DIR="$INSTALL_DIR/kernels/$VERSION"
+info "本次内核版本：$VERSION"
+
+info "更新面板与网关文件到 $INSTALL_DIR ..."
 (cd "$SRC_DIR" && tar -cf - \
   --exclude='./.git' \
   --exclude='./.env' \
   --exclude='./models' \
   --exclude='./logs' \
+  --exclude='./config' \
+  --exclude='./kernels' \
   --exclude='./cn_proxies.txt' \
   --exclude='./custom_proxies.txt' \
   --exclude='./node_modules' \
   --exclude='./.venv' \
   .) | (cd "$INSTALL_DIR" && tar -xf -)
+
+info "安装内核版本目录 $VERSION_DIR ..."
+mkdir -p "$VERSION_DIR"
+for f in $KERNEL_FILES; do cp "$SRC_DIR/$f" "$VERSION_DIR/$f"; done
+# 体积大的依赖与模型跨版本共享，版本目录内用软链，保持自包含又不重复占用磁盘。
+ln -sfn "$INSTALL_DIR/node_modules" "$VERSION_DIR/node_modules"
+ln -sfn "$INSTALL_DIR/models" "$VERSION_DIR/models"
+COMMIT=$(curl -fsS --max-time 8 "https://api.github.com/repos/${REPO}/commits/${BRANCH}" 2>/dev/null \
+  | grep -m1 '"sha":' | sed -E 's/.*"sha": "([0-9a-f]{7,40})".*/\1/' | cut -c1-8 || true)
+COMMIT=$(printf '%s' "$COMMIT" | tr -c 'A-Za-z0-9' '-')
+cat > "$VERSION_DIR/kernel.json" <<EOF
+{
+  "version": "$VERSION",
+  "branch": "$BRANCH",
+  "commit": "$COMMIT",
+  "installedAt": $(date +%s)
+}
+EOF
+mkdir -p "$INSTALL_DIR/config"
+if [ ! -f "$INSTALL_DIR/config/active_kernel.json" ]; then
+  printf '{"version":"%s","activatedAt":%s}\n' "$VERSION" "$(date +%s)" > "$INSTALL_DIR/config/active_kernel.json"
+  info "首次安装，已激活内核 $VERSION"
+else
+  ACTIVE_NOW=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INSTALL_DIR/config/active_kernel.json" | head -n 1)
+  info "新内核 $VERSION 已安装但未启用（当前激活：$ACTIVE_NOW）；可在管理面板里切换或回滚。"
+fi
 
 # ---------- Python 依赖 ----------
 step "安装 Python 依赖（bili_ticket_gt_python 等，首次需下载 wheel 与模型）"
@@ -340,7 +380,8 @@ fi
 # ---------- 可选：预热代理池 ----------
 if confirm "现在预热中国代理池？首次约需 3~8 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
   step "预热代理池（抓取公开代理列表并逐个验证小米 t=7）"
-  if (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
+  if (cd "$VERSION_DIR" && SOLVER_HOME="$INSTALL_DIR" CUSTOM_PROXIES_FILE="$INSTALL_DIR/custom_proxies.txt" \
+        "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
     PROXY_COUNT=$(grep -cve '^[[:space:]]*$' "$INSTALL_DIR/cn_proxies.txt" 2>/dev/null || echo 0)
     info "代理池预热完成，当前可用代理：${PROXY_COUNT} 个"
   else
@@ -372,6 +413,12 @@ else
 fi
 info "健康检查：http://127.0.0.1:${PORT}/health → ${HEALTH_TEXT}"
 info "访问令牌 SOLVER_TOKEN：${TOKEN}"
+if [ -n "$PUBLIC_IP" ]; then
+  info "管理面板：http://${PUBLIC_IP}:${PORT}/   （浏览器打开，用上面的令牌登录）"
+else
+  info "管理面板：http://<服务器IP>:${PORT}/   （浏览器打开，用上面的令牌登录）"
+fi
+info "内核版本：$VERSION（可在面板「内核版本」里切换/回滚，切换不重启服务）"
 printf '\n'
 info "填到 Cloudflare Worker 的变量/密钥（或调用方配置）："
 info "  CAPTCHA_PROVIDER = selfhosted"
@@ -385,7 +432,7 @@ info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 
 printf '\n'
 info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 3~8 分钟），期间失败属于正常现象。"
 info "免费代理源不稳定时，可编辑 $INSTALL_DIR/custom_proxies.txt 填入自己的 SOCKS5 节点（每行 host:port），节点会被优先使用并保底保留。"
-info "升级：再次运行同一行安装命令即可（自动保留 .env / models / 代理池 / 自定义节点 / 日志）。"
+info "升级：再次运行同一行安装命令即可（会安装一个新内核版本但不会自动切换；自动保留 .env / models / 代理池 / 自定义节点 / 日志 / 已装内核 / 当前激活版本）。"
 info "安装日志：$LOG_FILE"
 warn "请妥善保管 SOLVER_TOKEN，不要发给他人；不要把 .env 或服务器 IP 提交到仓库。"
 printf '==========================================\n\n'

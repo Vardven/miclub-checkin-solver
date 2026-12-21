@@ -22,7 +22,9 @@ from cryptography.hazmat.primitives import padding as sympad
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+# 内核文件位于 kernels/<版本>/，但代理池、自定义节点、日志是跨版本共享的，
+# 统一写入 SOLVER_HOME（网关在启动子进程时注入），未注入时退回脚本所在目录。
+BASE = os.environ.get("SOLVER_HOME") or os.path.dirname(os.path.abspath(__file__))
 OUT = os.path.join(BASE, "cn_proxies.txt")
 LOCK = os.path.join(BASE, "cn_proxies.lock")
 LOCK_STALE_SEC = 900

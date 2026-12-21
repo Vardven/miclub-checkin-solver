@@ -18,13 +18,13 @@ curl -fsSL https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/
 wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/install.sh | bash
 ```
 
-不是 root 账号时用 `... | sudo bash`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出健康检查结果、`SOLVER_TOKEN` 以及 Cloudflare Worker 需要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
+不是 root 账号时用 `... | sudo bash`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 安装一个内核版本 → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出**管理面板地址**、`SOLVER_TOKEN` 以及 Cloudflare Worker 需要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
 
 安装过程中会询问（均有默认值，直接回车即可）：
 
 | 询问 | 默认值 | 说明 |
 |---|---|---|
-| 安装目录 | `/opt/miclub-checkin-solver` | 已有安装会自动识别为升级，保留 `.env`、`models/`、代理池与日志 |
+| 安装目录 | `/opt/miclub-checkin-solver` | 已有安装会自动识别为升级，保留 `.env`、`models/`、代理池、日志、已装内核版本与当前激活版本 |
 | 服务端口 | `8880` | 会检查端口是否被占用 |
 | 访问令牌 `SOLVER_TOKEN` | 随机 64 位 hex | 自定义则输入 16 位以上字符串 |
 | 配置 systemd 开机自启并启动 | `Y` | 没有 systemd 的环境会跳过 |
@@ -32,24 +32,59 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 
 非交互场景可以用环境变量跳过询问：`INSTALL_DIR`、`PORT`、`SOLVER_TOKEN`、`ENABLE_SYSTEMD=y|n`、`PREWARM_PROXY=y|n`、`BRANCH`、`NODE_VERSION`。
 
+## 管理面板与内核版本
+
+安装结束时脚本会输出面板地址，例如：
+
+```
+管理面板：http://<SERVER_IP>:8880/   （浏览器打开，用安装时输出的 SOLVER_TOKEN 登录）
+内核版本：main-1a2b3c4d（可在面板「内核版本」里切换/回滚，切换不重启服务）
+```
+
+浏览器打开后输入 `SOLVER_TOKEN` 登录（令牌换成 HttpOnly 签名 cookie，页面不回显明文）。面板与打码功能是**分离**的：
+
+- **面板 / 网关**（`host_app.py`）：常驻进程，负责鉴权、面板、内核注册表、日志、代理池状态。切换内核版本**不重启它**，systemd 单元不变。
+- **内核**（`kernels/<版本>/`）：自包含目录，含 `run_checkin.mjs`、`key.py`、`kernel_solve.py`、`refresh_proxies.py` 与 `kernel.json`；全部以子进程调用。每次请求按 `config/active_kernel.json` 的指针解析版本，所以切换对下一个请求立即生效，在途请求仍用原版本。
+- **跨版本共享**：`config/`、`cn_proxies.txt`、`custom_proxies.txt`、`subscriptions.json`、`logs/`、`models/`、`node_modules/`。版本目录里对后两者用软链，避免重复占磁盘。
+
+面板的「内核版本」页可以：查看已装版本与来源分支/提交 → 一键启用新内核或回滚旧内核 → 删除非激活版本 → 编辑**该版本专属参数**（筛查超时/并发、自定义代理节点、订阅周期、日志保留等），保存后下一次求解或刷新即生效，无需重启。参数按版本互相隔离，不会串。
+
+再次运行同一行安装命令会安装一个**新版本目录但不会自动激活**，当前用的版本保持不变；确认新内核正常后再到面板切换，出问题就切回旧版本。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
+
+面板 API（均需鉴权，浏览器用 cookie，程序仍可用 `X-Auth-Token`）：
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| GET | `/api/status`、`/api/metrics` | 内核状态、成功率/耗时趋势、代理池 |
+| GET | `/api/kernels` | 已装版本列表与当前激活版本 |
+| POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 |
+| GET/POST | `/api/kernels/<版本>/params` | 读写该版本专属参数 |
+| DELETE | `/api/kernels/<版本>` | 删除非激活版本 |
+| GET | `/api/logs/runs?limit=&q=&result=&version=` | 结构化求解记录 |
+| POST | `/api/proxies/refresh` | 立即刷新代理池 |
+| POST | `/api/login`、`/api/logout` | 令牌换 cookie / 退出 |
+
 ## 工作原理
 
 ```
 调用方 (如 Cloudflare Worker)
    │  POST /xiaomi/checkin-token   (X-Auth-Token)
    ▼
-host_app.py (Python 标准库 HTTP 服务，端口 8880)
+host_app.py (面板 + API 网关，常驻进程，端口 8880)
+   ├─ 按 config/active_kernel.json 解析激活内核目录 kernels/<版本>/
    ├─ 从 cn_proxies.txt 选一个可用中国大陆 SOCKS5 代理（偏好最近成功的，暂时标记坏代理）
-   ├─ node run_checkin.mjs <代理> <k> <locale> <timeoutMs>
+   ├─ node kernels/<版本>/run_checkin.mjs <代理> <k> <locale> <timeoutMs>
    │      ├─ curl 经代理 POST 小米 /captcha/v2/data 申请挑战（要求 t=7 极验点选）
    │      ├─ 无头 Chromium 经同一代理打开 static-verify.sec.xiaomi.com 的验证页
-   │      ├─ python3 key.py <图标图片URL>  ──▶ bili_ticket_gt_python.ClickPy 算点击坐标
+   │      ├─ python3 kernels/<版本>/key.py <图标图片URL>  ──▶ bili_ticket_gt_python.ClickPy 算点击坐标
    │      ├─ Playwright 模拟鼠标按顺序点选并提交
    │      └─ 监听小米 verify 响应 / /captcha/status?code=0&flag=... 拿到签到 token
-   ├─ 失败时在总预算内多轮重试；代理不可用时触发 refresh_proxies.py 刷新代理池
-   └─ 返回 {success, token, proxy, elapsedMs} 或 {success:false, error, tried}
+   ├─ 失败时在总预算内多轮重试；代理不可用时触发 kernels/<版本>/refresh_proxies.py 刷新代理池
+   └─ 返回 {success, token, proxy, elapsedMs, version} 或 {success:false, error, tried}
 
-POST /solve  ──▶ host_app.py 直接用 ClickPy / SlidePy 识别极验 challenge 并返回 validate/seccode
+POST /solve  ──▶ python kernels/<版本>/kernel_solve.py <gt> <challenge>（ClickPy / SlidePy）返回 validate/seccode
+
+所有内核调用都是子进程，路径由激活版本决定，因此面板可以热切换版本而无需重启服务。
 ```
 
 - 小米按请求出口 IP 决定验证类型：中国大陆出口为 `t=7` 极验点选，境外出口（如 Cloudflare Worker）为 `t=4` reCAPTCHA Enterprise。因此本服务通过中国大陆代理去申请挑战并走完验证，调用方不需要自己处理 t=4。
@@ -62,7 +97,7 @@ POST /solve  ──▶ host_app.py 直接用 ClickPy / SlidePy 识别极验 chal
 
 | 方法 | 路径 | 请求体（JSON） | 返回 |
 |---|---|---|---|
-| GET | `/health` | - | `{ok, warm, proxies}`（无需鉴权） |
+| GET | `/health` | - | `{ok, warm, proxies, activeVersion}`（无需鉴权） |
 | POST | `/solve` | `{gt, challenge, pageUrl?, userAgent?}` | `{success, type, challenge, validate, seccode, elapsed_ms}` |
 | POST | `/xiaomi/checkin-token` | `{k?, locale?, timeoutMs?}` | 成功 `{success:true, token, proxy, elapsedMs}`；失败 `{success:false, error, tried:[{proxy,error,ms}]}` |
 
@@ -153,12 +188,14 @@ docker compose up -d --build
 
 ## 配置
 
+面板「内核版本 → 版本专属参数」里的设置由网关在启动内核子进程时注入环境变量，**优先于 `.env` 里的同名变量；`.env` 又优先于代码默认值**。按版本隔离，参数改动即时生效。
+
 | 环境变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
 | `SOLVER_TOKEN` | 是 | - | API 访问令牌（`X-Auth-Token`）；也可写在同目录 `.env` |
 | `PORT` | 否 | `8880` | HTTP 监听端口 |
 | `NODE_BIN` | 否 | `node` | Node 可执行文件路径 |
-| `PYTHON_BIN` | 否 | 当前解释器 | 调 `key.py` / `refresh_proxies.py` 用的 Python |
+| `PYTHON_BIN` | 否 | 当前解释器 | 调内核目录里 `key.py` / `kernel_solve.py` / `refresh_proxies.py` 用的 Python |
 | `PROXY_LOG` | 否 | `logs/cn_proxies.log` | 代理刷新日志 |
 | `XIAOMI_K` | 否 | 小米 H5 公共 k 值 | 小米验证公共参数（不是密钥） |
 | `CUSTOM_PROXIES` | 否 | 空 | 自定义节点，逗号 / 空格 / 分号分隔；与 `custom_proxies.txt` 合并生效 |
@@ -214,13 +251,31 @@ miclub-checkin-solver/
 ├── .gitignore
 ├── requirements.txt         # Python 依赖
 ├── package.json / package-lock.json
-├── host_app.py              # HTTP 服务（/solve、/xiaomi/checkin-token、代理管理）
-├── key.py                   # 调 ClickPy 算图标点击坐标
-├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token
-├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理
-├── install.sh               # 一键安装脚本（Ubuntu 24.04）
+├── host_app.py              # 面板 + API 网关（常驻，鉴权/日志/代理池状态/版本注册）
+├── kernels.py               # 内核注册表、激活指针、按版本参数、子进程环境
+├── kernel_solve.py          # /solve 的一次性内核（复制到各版本目录）
+├── key.py                   # 调 ClickPy 算图标点击坐标（内核文件）
+├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token（内核文件）
+├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理（内核文件）
+├── static/                  # 管理面板前端
+├── install.sh               # 一键安装脚本（版本化安装，Ubuntu 24.04）
 ├── Dockerfile
 └── docker-compose.yml
+```
+
+安装后（由 `install.sh` 生成，均已在 `.gitignore` 忽略）：
+
+```
+<安装目录>/
+├── kernels/<版本>/         # 每个版本一份内核代码 + kernel.json + 依赖软链
+├── config/
+│   ├── active_kernel.json   # 当前激活版本指针（面板切换时原子写入）
+│   └── kernels/<版本>.json  # 该版本专属参数
+├── cn_proxies.txt           # 可用代理池
+├── custom_proxies.txt       # 自定义节点（升级不覆盖）
+├── logs/runs.jsonl          # 结构化求解记录（面板日志与成功率来源）
+├── .venv/  node_modules/  models/
+└── .env
 ```
 
 ## 第三方组件与许可证

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>验证服务管理面板</title>
+<link rel="stylesheet" href="/static/styles.css?v=1">
+</head>
+<body>
+<div id="login" class="login-wrap">
+  <div class="login-card">
+    <div class="login-title">验证服务管理面板</div>
+    <div class="login-sub">请输入安装时输出的访问令牌 SOLVER_TOKEN</div>
+    <input id="login-token" type="password" placeholder="访问令牌" autocomplete="off">
+    <div id="login-err" class="login-err"></div>
+    <button id="login-btn" class="btn primary">进入面板</button>
+    <div class="login-foot">令牌只保存在本机 HttpOnly  cookie 中，不会显示在页面上</div>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-dot"></span>验证服务<span class="brand-ver" id="brand-ver"></span></div>
+    <nav id="nav">
+      <a data-view="overview" class="active">概览</a>
+      <a data-view="kernels">内核版本</a>
+      <a data-view="proxies">代理节点</a>
+      <a data-view="subscriptions">代理订阅</a>
+      <a data-view="logs">打码日志</a>
+      <a data-view="settings">设置</a>
+      <a data-view="about">关于</a>
+    </nav>
+    <div class="side-foot"><button id="logout-btn" class="btn tiny">退出登录</button></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar"><div id="page-title">概览</div><div id="top-status" class="top-status"></div></header>
+
+    <section id="view-overview" class="view">
+      <div class="metrics" id="metrics"></div>
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-title">当前内核</div>
+          <div id="ov-kernel" class="kv"></div>
+        </div>
+        <div class="card">
+          <div class="card-title">代理池</div>
+          <div id="ov-proxies" class="kv"></div>
+          <div class="card-actions"><button id="refresh-btn" class="btn">立即刷新代理池</button></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">最近求解记录</div>
+        <div id="ov-runs" class="runs"></div>
+      </div>
+    </section>
+
+    <section id="view-kernels" class="view" hidden>
+      <div class="card active-card">
+        <div class="card-title">当前激活内核</div>
+        <div id="active-kernel"></div>
+      </div>
+      <div class="section-title">已安装版本</div>
+      <div id="kernel-list" class="kernel-list"></div>
+      <div class="section-title" id="param-title">版本专属参数</div>
+      <div class="card" id="param-card"></div>
+    </section>
+
+    <section id="view-proxies" class="view" hidden><div class="placeholder">代理节点管理将在下一阶段开放。当前可在「内核版本 → 版本专属参数」中填写自定义节点。</div></section>
+    <section id="view-subscriptions" class="view" hidden><div class="placeholder">代理订阅将在下一阶段开放。</div></section>
+    <section id="view-logs" class="view" hidden><div class="placeholder">打码日志将在下一阶段开放（结构化求解记录已在后台写入 logs/runs.jsonl）。</div></section>
+    <section id="view-settings" class="view" hidden><div class="placeholder">全局设置将在下一阶段开放；内核相关参数请到「内核版本」按版本设置。</div></section>
+    <section id="view-about" class="view" hidden>
+      <div class="card">
+        <div class="card-title">关于</div>
+        <div class="kv">
+          <div><span>许可证</span><b>AGPL-3.0</b></div>
+          <div><span>源码</span><b>github.com/Vardven/miclub-checkin-solver</b></div>
+          <div><span>说明</span><b>面板与打码内核分离，可热切换版本</b></div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="/static/app.js?v=1"></script>
+</body>
+</html>

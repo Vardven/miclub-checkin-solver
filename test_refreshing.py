@@ -26,6 +26,11 @@ host_app.os = types.SimpleNamespace(
     path=_real_os.path,
 )
 host_app.log = lambda *a, **k: None
+# 新架构：刷新脚本位于激活内核目录内，测试注入一个虚拟内核以隔离文件系统。
+host_app.kernels = types.SimpleNamespace(
+    resolve=lambda: {"version": "v1", "dir": "/tmp/kernel-v1", "env": {}},
+    script=lambda v, name: "/tmp/kernel-v1/" + name,
+)
 
 def wait_reset():
     deadline = time.time() + 5
