@@ -312,6 +312,13 @@ fi
 chmod 600 "$INSTALL_DIR/.env"
 info "配置已写入（SOLVER_TOKEN 长度 ${#TOKEN}）"
 
+# 内核注册表只保留 3 个版本：上一版（回滚）/ 当前（激活）/ 下一版（更新候选）。
+# 命令行安装也走和面板一样的收敛逻辑，避免版本目录无限堆积。
+if ! (cd "$INSTALL_DIR" && "$INSTALL_DIR/.venv/bin/python" -c \
+      "import kernels; kernels.after_install('$VERSION')" >>"$LOG_FILE" 2>&1); then
+  warn "内核版本收敛失败（不影响本次安装），详见 $LOG_FILE"
+fi
+
 # ---------- 自定义代理节点（升级时不覆盖用户已填的内容） ----------
 if [ ! -f "$INSTALL_DIR/custom_proxies.txt" ]; then
   if [ -f "$INSTALL_DIR/custom_proxies.txt.example" ]; then
@@ -418,7 +425,8 @@ if [ -n "$PUBLIC_IP" ]; then
 else
   info "管理面板：http://<服务器IP>:${PORT}/   （浏览器打开，用上面的令牌登录）"
 fi
-info "内核版本：$VERSION（可在面板「内核版本」里切换/回滚，切换不重启服务）"
+info "内核版本：$VERSION（面板「内核版本」里可回滚上一版 / 更新下一版，切换不重启服务）"
+info "版本策略：只保留 3 个版本（上一版 / 当前 / 下一版），其余自动清理"
 printf '\n'
 info "填到 Cloudflare Worker 的变量/密钥（或调用方配置）："
 info "  CAPTCHA_PROVIDER = selfhosted"
@@ -432,7 +440,8 @@ info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 
 printf '\n'
 info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 3~8 分钟），期间失败属于正常现象。"
 info "免费代理源不稳定时，可编辑 $INSTALL_DIR/custom_proxies.txt 填入自己的 SOCKS5 节点（每行 host:port），节点会被优先使用并保底保留。"
-info "升级：再次运行同一行安装命令即可（会安装一个新内核版本但不会自动切换；自动保留 .env / models / 代理池 / 自定义节点 / 日志 / 已装内核 / 当前激活版本）。"
+info "升级：再次运行同一行安装命令即可（安装新内核版本但不会自动切换；保留 .env / models / 代理池 / 自定义节点 / 订阅 / 日志 / 当前激活版本）。"
+info "面板功能：代理节点、代理订阅、打码日志、设置、内核版本热切换都在管理面板里完成。"
 info "安装日志：$LOG_FILE"
 warn "请妥善保管 SOLVER_TOKEN，不要发给他人；不要把 .env 或服务器 IP 提交到仓库。"
 printf '==========================================\n\n'

@@ -43,26 +43,48 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/instal
 
 浏览器打开后输入 `SOLVER_TOKEN` 登录（令牌换成 HttpOnly 签名 cookie，页面不回显明文）。面板与打码功能是**分离**的：
 
-- **面板 / 网关**（`host_app.py`）：常驻进程，负责鉴权、面板、内核注册表、日志、代理池状态。切换内核版本**不重启它**，systemd 单元不变。
+- **面板 / 网关**（`host_app.py`）：常驻进程，负责鉴权、面板、内核注册表、日志、代理池状态、订阅。切换内核版本**不重启它**，systemd 单元不变。
 - **内核**（`kernels/<版本>/`）：自包含目录，含 `run_checkin.mjs`、`key.py`、`kernel_solve.py`、`refresh_proxies.py` 与 `kernel.json`；全部以子进程调用。每次请求按 `config/active_kernel.json` 的指针解析版本，所以切换对下一个请求立即生效，在途请求仍用原版本。
-- **跨版本共享**：`config/`、`cn_proxies.txt`、`custom_proxies.txt`、`subscriptions.json`、`logs/`、`models/`、`node_modules/`。版本目录里对后两者用软链，避免重复占磁盘。
+- **跨版本共享**：`config/`、`cn_proxies.txt`、`custom_proxies.txt`、`logs/`、`models/`、`node_modules/`。版本目录里对后两者用软链，避免重复占磁盘。
 
-面板的「内核版本」页可以：查看已装版本与来源分支/提交 → 一键启用新内核或回滚旧内核 → 删除非激活版本 → 编辑**该版本专属参数**（筛查超时/并发、自定义代理节点、订阅周期、日志保留等），保存后下一次求解或刷新即生效，无需重启。参数按版本互相隔离，不会串。
+**只保留 3 个内核版本**：`上一版（可回滚）/ 当前（激活）/ 下一版（可更新）`，其余版本目录与专属参数自动清理。装新版本时它成为「下一版」并替换旧的下一版；激活下一版时当前版变成上一版；回滚上一版时，回滚前的当前版变成下一版，可以随时再更新回去。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
 
-内核有更新时有两种方式拿到新版本，都会装成**新版本目录但不会自动激活**：① 在面板「内核版本」页填分支名点「检查并安装新内核」；② 再次运行同一行安装命令。当前用的版本保持不变，确认新内核正常后再到面板切换，出问题就切回旧版本。版本目录名是 `<分支>-<内核文件内容指纹>`，同内容重复安装不会产生多余版本。
+内核有更新时有两种方式拿到新版本，都会装成**新版本目录但不会自动激活**：① 在面板「内核版本」页填分支名点「检查并安装新内核」；② 再次运行同一行安装命令。当前用的版本保持不变，确认新内核正常后再到面板点「更新下一版」，出问题点「回滚上一版」。
+
+面板左侧 7 个分类页：
+
+| 分类 | 内容 |
+|---|---|
+| 概览 | 当前内核、今日求解次数/成功率/平均耗时、代理池、最近求解记录 |
+| 内核版本 | 3 个版本槽位、启用/回滚/更新、检查并安装新内核、按版本专属参数 |
+| 代理节点 | 自定义节点增删改与启停、代理池状态表（来源 / 最近成功 / 临时降权）、立即刷新与进度 |
+| 代理订阅 | 订阅 URL 增删改、拉取间隔、上次拉取时间与节点数/失败原因、立即拉取、节点预览 |
+| 打码日志 | 求解记录 / 服务日志 / 代理日志三类切换、关键字与结果筛选、实时跟随、下载、清空 |
+| 设置 | 访问安全（对外开放 / 仅本机 + SSH 隧道 / IP 白名单）、当前内核参数 |
+| 关于 | 版本、AGPL-3.0 与源码链接 |
 
 面板 API（均需鉴权，浏览器用 cookie，程序仍可用 `X-Auth-Token`）：
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET | `/api/status`、`/api/metrics` | 内核状态、成功率/耗时趋势、代理池 |
-| GET | `/api/kernels` | 已装版本列表与当前激活版本 |
-| POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 |
+| GET | `/api/settings` | 全局安全设置、当前内核参数、订阅周期 |
+| POST | `/api/settings` | 写安全设置（`securityMode` / `ipWhitelist`） |
+| GET | `/api/kernels` | 3 个版本槽位、已装版本列表与激活版本 |
+| POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 / 更新 |
 | POST | `/api/kernels/install` | `{branch}` 从 GitHub 拉取该分支内核文件装成新版本（默认不激活） |
 | GET/POST | `/api/kernels/<版本>/params` | 读写该版本专属参数 |
 | DELETE | `/api/kernels/<版本>` | 删除非激活版本 |
-| GET | `/api/logs/runs?limit=&q=&result=&version=` | 结构化求解记录 |
+| GET | `/api/proxies`、`/api/proxies/custom` | 代理池状态 / 自定义节点原文 |
+| POST | `/api/proxies/custom` | `{text}` 覆盖保存自定义节点 |
 | POST | `/api/proxies/refresh` | 立即刷新代理池 |
+| GET | `/api/subscriptions` | 订阅列表、间隔、缓存节点 |
+| POST | `/api/subscriptions`、`/api/subscriptions/interval`、`/api/subscriptions/pull` | 新增订阅 / 设置周期 / 拉取全部 |
+| POST | `/api/subscriptions/<id>/refresh`、`/api/subscriptions/<id>/toggle` | 单项拉取 / 启停 |
+| DELETE | `/api/subscriptions/<id>` | 删除订阅 |
+| GET | `/api/logs?type=&q=&result=`、`/api/logs/runs` | 日志查询（runs / service / proxy） |
+| GET | `/api/logs/stream?type=`、`/api/logs/download?type=` | SSE 实时跟随 / 下载 |
+| DELETE | `/api/logs?type=` | 清空该类日志 |
 | POST | `/api/login`、`/api/logout` | 令牌换 cookie / 退出 |
 
 ## 工作原理
@@ -207,6 +229,16 @@ docker compose up -d --build
 | `CN_CHECK_WORKERS` / `SAMPLE_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `48` / `8` | 各阶段并发数 |
 | `SAMPLE_SIZE` | 否 | `900` | 大列表抽样上限 |
 
+面板「设置」页还能改**访问安全**：`securityMode`（`all` 对外开放 / `localhost` 仅本机 / `whitelist` IP 白名单）与 `ipWhitelist`，存在 `config/settings.json`。它**只限制管理面板与 `/api/` 管理接口**，两个签到求解接口不受影响，收紧面板不会打断调用方；本机 127.0.0.1 始终允许，避免把自己锁在外面。公网部署建议「仅本机 + SSH 隧道」或反向代理 + HTTPS。
+
+### 代理订阅
+
+面板「代理订阅」页可以填订阅链接、设置拉取间隔（默认 30 分钟）、手动立即拉取、启停与删除订阅、预览解析出的节点。拉取后的节点写入 `config/subscription_nodes.txt`，由激活内核的 `refresh_proxies.py` 作为**额外筛查候选**——订阅节点不保底入池，仍需通过 `reCAPTCHA=false` 且 `t=7` 验证。
+
+- 支持纯文本 `ip:port`、Clash YAML（`server` + `port`）、base64 三种格式。
+- 订阅配置存 `config/subscriptions.json`（含每个订阅的上次拉取时间、节点数、失败原因），不在仓库里。
+- 拉取只允许 http/https 公网地址、10 秒超时、2MB 上限、禁止重定向与内网/环回/保留地址（防 SSRF），解析结果也会过滤内网 IP。
+
 ### 自定义代理节点
 
 免费代理列表可用率极低，推荐填自己的节点作为保底。一键安装会生成 `custom_proxies.txt`（升级重装不会覆盖）：
@@ -227,13 +259,15 @@ socks5://5.6.7.8:2000
 - 即使本轮验证没通过，自定义节点也**保底写入** `cn_proxies.txt`，避免免费源全挂时中继无代理可用；失效节点由服务端的临时降权机制处理。
 - Docker / 不想编辑文件时，可在 `.env` 写 `CUSTOM_PROXIES=1.2.3.4:1080,5.6.7.8:2000`；两种方式会合并去重。
 - 改完无需重启，等下次刷新（默认 30 分钟）或手动跑 `.venv/bin/python refresh_proxies.py` 立即生效。
+- 也可以直接在**面板「代理节点」页**编辑节点、查看代理池状态（来源 / 最近成功 / 临时降权）、点「立即刷新代理池」并查看进度；效果和编辑文件一致。
 
 运行时文件（均已在 `.gitignore` 忽略，**不要提交这些，尤其不要提交 `.env`**）：
 
 - `cn_proxies.txt`：可用中国大陆代理列表，由 `refresh_proxies.py` 写入
 - `custom_proxies.txt`：用户自定义节点（从 `custom_proxies.txt.example` 复制后编辑）
+- `config/subscriptions.json`、`config/subscription_nodes.txt`、`config/settings.json`：订阅配置、订阅节点缓存、面板安全设置
 - `models/`：ClickPy 的 ONNX 模型（`yolov11n_captcha.onnx`、`siamese.onnx`）
-- `logs/`：代理刷新日志
+- `logs/`：服务日志、代理刷新日志、结构化求解记录 `runs.jsonl`（面板「打码日志」页可筛选 / 实时跟随 / 下载 / 清空）
 
 ## 安全提示
 
@@ -253,7 +287,8 @@ miclub-checkin-solver/
 ├── requirements.txt         # Python 依赖
 ├── package.json / package-lock.json
 ├── host_app.py              # 面板 + API 网关（常驻，鉴权/日志/代理池状态/版本注册）
-├── kernels.py               # 内核注册表、激活指针、按版本参数、子进程环境
+├── kernels.py               # 内核注册表、3 版本槽位、按版本参数、全局设置、子进程环境
+├── subscriptions.py          # 代理订阅拉取/解析/缓存/周期任务（SSRF 防护）
 ├── kernel_solve.py          # /solve 的一次性内核（复制到各版本目录）
 ├── key.py                   # 调 ClickPy 算图标点击坐标（内核文件）
 ├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token（内核文件）
@@ -269,12 +304,17 @@ miclub-checkin-solver/
 ```
 <安装目录>/
 ├── kernels/<版本>/         # 每个版本一份内核代码 + kernel.json + 依赖软链
+├── kernels/<版本>/         # 最多 3 个版本：上一版 / 当前 / 下一版
 ├── config/
-│   ├── active_kernel.json   # 当前激活版本指针（面板切换时原子写入）
-│   └── kernels/<版本>.json  # 该版本专属参数
+│   ├── active_kernel.json   # version / previous / next 三个槽位（原子写入）
+│   ├── kernels/<版本>.json   # 该版本专属参数
+│   ├── settings.json         # 面板访问安全设置
+│   ├── subscriptions.json    # 订阅列表与状态
+│   └── subscription_nodes.txt# 订阅节点缓存（筛查候选）
 ├── cn_proxies.txt           # 可用代理池
 ├── custom_proxies.txt       # 自定义节点（升级不覆盖）
 ├── logs/runs.jsonl          # 结构化求解记录（面板日志与成功率来源）
+├── logs/service.log、logs/cn_proxies.log
 ├── .venv/  node_modules/  models/
 └── .env
 ```

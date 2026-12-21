@@ -50,6 +50,9 @@ SAMPLE_SIZE = _int_env("SAMPLE_SIZE", 900, 0, 20000)
 # 用户自定义节点：文件每行一个 host:port，也支持 CUSTOM_PROXIES 环境变量（逗号/空白分隔）。
 CUSTOM_FILE = os.environ.get("CUSTOM_PROXIES_FILE", os.path.join(BASE, "custom_proxies.txt"))
 CUSTOM_ENV = "CUSTOM_PROXIES"
+# 面板「代理订阅」拉取并解析好的节点缓存（跨版本共享，由网关写入）。
+# 这些节点不保底写入代理池，仍需通过 config_ok + data_is_t7 验证。
+SUBS_NODES_FILE = os.environ.get("SUBS_NODES_FILE", os.path.join(BASE, "config", "subscription_nodes.txt"))
 
 CAPTCHA_UA = "Mozilla/5.0 (Linux; Android 17; 24129PN74C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/152.0.7977.54 Mobile Safari/537.36XiaoMi/HybridView/ app/vipaccount/dev.260301"
 TEST_URL = "https://verify.sec.xiaomi.com/captcha/v2/config?type=1&locale=zh_CN&callback=cb"
@@ -145,6 +148,21 @@ def load_custom_proxies():
     except OSError:
         pass
     raw += re.split(r"[,\s;]+", os.environ.get(CUSTOM_ENV, ""))
+    out = []
+    for line in raw:
+        px = normalize_proxy(line)
+        if px and px not in out:
+            out.append(px)
+    return out
+
+
+def load_subscription_nodes():
+    """订阅拉取到的节点，只作为筛查候选，不保底写入代理池。"""
+    try:
+        with open(os.environ.get("SUBS_NODES_FILE", SUBS_NODES_FILE)) as f:
+            raw = list(f)
+    except OSError:
+        return []
     out = []
     for line in raw:
         px = normalize_proxy(line)
@@ -268,7 +286,9 @@ def main():
             old = {l.strip() for l in open(OUT) if l.strip() and not l.startswith("#")}
         custom = load_custom_proxies()
         log("custom proxies:", len(custom), custom)
-        cand_cn = set()
+        sub_nodes = load_subscription_nodes()
+        log("subscription nodes:", len(sub_nodes))
+        cand_cn = set(sub_nodes)
         for src in CN_SOURCES:
             got = parse(fetch(src))
             log("cn-source", src[:78], "->", len(got))

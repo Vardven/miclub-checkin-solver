@@ -12,5 +12,8 @@ models
 logs
 cn_proxies.txt
 cn_proxies.lock
+custom_proxies.txt
+config
+kernels
 last_fail.png
 *.log

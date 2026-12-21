@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import kernels
+import subscriptions
 
 BASE = kernels.BASE
 PORT = int(os.environ.get("PORT", "8880"))
@@ -51,6 +52,11 @@ STATE_LOCK = threading.Lock()
 LAST_GOOD = None
 DEAD_UNTIL = {}
 DEAD_TTL_SEC = 900
+SSE_LOCK = threading.Lock()
+SSE_COUNT = 0
+MAX_SSE = 4
+SERVICE_LOG = os.path.join(LOG_DIR, "service.log")
+CUSTOM_FILE = kernels.CUSTOM_FILE
 
 
 def read_token():
@@ -231,6 +237,92 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0):
     return {"success": False, "error": "all proxies failed", "tried": tried}, 200
 
 
+# ---- Panel support helpers --------------------------------------------------
+LOG_TYPES = ("runs", "service", "proxy")
+
+
+def log_path(log_type):
+    if log_type == "proxy":
+        return PROXY_LOG
+    if log_type == "runs":
+        return kernels.RUNS_FILE
+    return SERVICE_LOG
+
+
+def read_log_lines(log_type, limit=300, query=""):
+    try:
+        with open(log_path(log_type), encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return [], 0
+    lines = [l.rstrip("\r\n") for l in lines]
+    total = len(lines)
+    q = (query or "").lower()
+    if q:
+        lines = [l for l in lines if q in l.lower()]
+    return lines[-max(1, int(limit)):], total
+
+
+def parse_custom_text(text):
+    """Return normalized active nodes from custom_proxies.txt-like text."""
+    import re
+    out = []
+    for line in (text or "").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        s = re.sub(r"^socks5h?://", "", s, flags=re.I).split("#", 1)[0].strip()
+        m = re.fullmatch(r"([A-Za-z0-9._-]+):(\d{1,5})", s)
+        if m and 0 < int(m.group(2)) < 65536:
+            px = "%s:%d" % (m.group(1), int(m.group(2)))
+            if px not in out:
+                out.append(px)
+    return out
+
+
+def read_custom_text():
+    try:
+        with open(CUSTOM_FILE, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def write_custom_text(text):
+    text = str(text or "")[:20000]
+    os.makedirs(BASE, exist_ok=True)
+    tmp = CUSTOM_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text.rstrip() + "\n")
+    os.replace(tmp, CUSTOM_FILE)
+    return {"success": True, "items": parse_custom_text(text), "text": text}
+
+
+def proxy_pool_state():
+    try:
+        with open(PROXY_FILE, encoding="utf-8") as f:
+            pool = [l.strip() for l in f if l.strip() and not l.startswith("#")]
+    except OSError:
+        pool = []
+    custom = set(parse_custom_text(read_custom_text()))
+    subs = set(subscriptions.data()["nodes"])
+    now = time.time()
+    with STATE_LOCK:
+        dead = dict(DEAD_UNTIL)
+        last_good = LAST_GOOD
+    items = []
+    for px in pool:
+        items.append({
+            "proxy": px,
+            "source": "custom" if px in custom else ("subscription" if px in subs else "free"),
+            "deadUntil": int(dead.get(px, 0)) if dead.get(px, 0) > now else 0,
+            "lastGood": px == last_good,
+        })
+    return {"success": True, "items": items, "count": len(items),
+            "custom": sorted(custom), "subscriptionNodes": len(subs),
+            "lastGood": last_good, "refreshing": REFRESHING}
+
+
 def sign_cookie():
     exp = int(time.time()) + COOKIE_TTL
     sig = hmac.new(TOKEN.encode(), str(exp).encode(), hashlib.sha256).hexdigest()
@@ -308,27 +400,70 @@ class Handler(BaseHTTPRequestHandler):
                        {"Cache-Control": "no-cache"})
 
     def _api_get(self, path, q):
+        def one(key, default=None):
+            return q.get(key, [default])[0]
+
         if path == "/api/status":
             s = kernels.status()
             s["uptimeSec"] = int(time.time() - STARTED)
             s["refreshing"] = REFRESHING
             s["lastGood"] = LAST_GOOD
+            s["securityMode"] = kernels.read_settings()["securityMode"]
             return self._send(200, s)
         if path == "/api/metrics":
             return self._send(200, kernels.metrics())
         if path == "/api/kernels":
             return self._send(200, {"success": True, "active": kernels.active_version(),
-                                    "items": kernels.list_kernels()})
+                                    "roles": kernels.roles(), "items": kernels.list_kernels()})
+        if path == "/api/settings":
+            v = kernels.active_version()
+            return self._send(200, {"success": True, "settings": kernels.read_settings(),
+                                    "securityModes": list(kernels.SECURITY_MODES),
+                                    "activeVersion": v,
+                                    "params": kernels.read_params(v) if v else {},
+                                    "defaults": kernels.DEFAULT_PARAMS,
+                                    "subscriptionIntervalMin": subscriptions.data()["intervalMin"]})
+        if path == "/api/proxies":
+            return self._send(200, proxy_pool_state())
+        if path == "/api/proxies/custom":
+            text = read_custom_text()
+            return self._send(200, {"success": True, "text": text, "items": parse_custom_text(text)})
+        if path == "/api/subscriptions":
+            return self._send(200, dict({"success": True}, **subscriptions.data()))
+        if path == "/api/logs/download":
+            t = one("type", "service")
+            if t not in LOG_TYPES:
+                return self._send(400, {"success": False, "error": "invalid log type"})
+            try:
+                with open(log_path(t), "rb") as f:
+                    body = f.read()
+            except OSError:
+                body = b""
+            name = {"runs": "runs.jsonl", "service": "service.log", "proxy": "cn_proxies.log"}[t]
+            return self._send_raw(200, body, "text/plain; charset=utf-8",
+                                  {"Content-Disposition": 'attachment; filename="%s"' % name})
+        if path == "/api/logs/stream":
+            return self._sse(one("type", "service"))
+        if path == "/api/logs/runs":
+            return self._send(200, {"success": True, "items": kernels.read_runs(
+                limit=one("limit", "200"), query=one("q", ""),
+                result=one("result"), version=one("version"))})
+        if path == "/api/logs":
+            t = one("type", "service")
+            if t not in LOG_TYPES:
+                return self._send(400, {"success": False, "error": "invalid log type"})
+            if t == "runs":
+                items = kernels.read_runs(limit=one("limit", "200"), query=one("q", ""),
+                                          result=one("result"), version=one("version"))
+                return self._send(200, {"success": True, "type": t, "items": items, "total": len(items)})
+            lines, total = read_log_lines(t, one("limit", "300"), one("q", ""))
+            return self._send(200, {"success": True, "type": t, "items": lines, "total": total})
         if path.startswith("/api/kernels/") and path.endswith("/params"):
             v = path[len("/api/kernels/"):-len("/params")]
             if not kernels.valid_name(v) or not kernels.kernel_dir(v):
                 return self._send(404, {"success": False, "error": "kernel not found"})
             return self._send(200, {"success": True, "version": v, "params": kernels.read_params(v),
                                     "defaults": kernels.DEFAULT_PARAMS})
-        if path == "/api/logs/runs":
-            return self._send(200, {"success": True, "items": kernels.read_runs(
-                limit=q.get("limit", ["200"])[0], query=q.get("q", [""])[0],
-                result=q.get("result", [None])[0], version=q.get("version", [None])[0])})
         return self._send(404, {"success": False, "error": "not found"})
 
     def _api_post(self, path, data):
@@ -342,11 +477,39 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/proxies/refresh":
             trigger_refresh()
             return self._send(200, {"success": True, "refreshing": REFRESHING})
+        if path == "/api/proxies/custom":
+            return self._send(200, write_custom_text(data.get("text")))
+        if path == "/api/settings":
+            return self._send(200, kernels.write_settings(data))
+        if path == "/api/subscriptions":
+            return self._send(200, subscriptions.add(data.get("url")))
+        if path == "/api/subscriptions/interval":
+            return self._send(200, subscriptions.set_interval(data.get("minutes")))
+        if path == "/api/subscriptions/pull":
+            return self._send(200, subscriptions.pull_one())
+        if path.startswith("/api/subscriptions/") and path.endswith("/refresh"):
+            sid = path[len("/api/subscriptions/"):-len("/refresh")].strip("/")
+            return self._send(200, subscriptions.pull_one(sid))
+        if path.startswith("/api/subscriptions/") and path.endswith("/toggle"):
+            sid = path[len("/api/subscriptions/"):-len("/toggle")].strip("/")
+            return self._send(200, subscriptions.set_enabled(sid, data.get("enabled")))
         return self._send(404, {"success": False, "error": "not found"})
+
+    def _panel_guard(self, path):
+        """Security settings only guard the panel / management API, never the solver endpoints."""
+        if path == "/health" or path in ("/solve", "/xiaomi/checkin-token"):
+            return True
+        if path.startswith("/api/") or path in ("/", "/index.html") or path.startswith("/static/"):
+            if not kernels.panel_allowed(self.client_address[0]):
+                self._send(403, {"success": False, "error": "panel access denied by security settings"})
+                return False
+        return True
 
     def do_GET(self):  # noqa: N802
         parsed = urlparse(self.path)
         path, q = parsed.path, parse_qs(parsed.query)
+        if not self._panel_guard(path):
+            return
         if path == "/health":
             return self._send(200, {"ok": True, "warm": True, "proxies": kernels.status()["proxies"],
                                     "activeVersion": kernels.active_version()})
@@ -360,6 +523,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802
         path = self.path.split("?")[0]
+        if not self._panel_guard(path):
+            return
         if path == "/api/login":
             data = self._read_json()
             tok = str(data.get("token") or "")
@@ -417,11 +582,78 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):  # noqa: N802
         path = self.path.split("?")[0]
+        if not self._panel_guard(path):
+            return
         if not self._authed():
             return
         if path.startswith("/api/kernels/"):
             return self._send(200, kernels.remove(path[len("/api/kernels/"):]))
+        if path.startswith("/api/subscriptions/"):
+            sid = path[len("/api/subscriptions/"):].strip("/")
+            return self._send(200, subscriptions.remove(sid))
+        if path == "/api/logs":
+            t = parse_qs(urlparse(self.path).query).get("type", ["service"])[0]
+            if t not in LOG_TYPES:
+                return self._send(400, {"success": False, "error": "invalid log type"})
+            try:
+                with open(log_path(t), "w", encoding="utf-8"):
+                    pass
+            except OSError as exc:
+                return self._send(200, {"success": False, "error": str(exc)[:200]})
+            return self._send(200, {"success": True, "type": t})
         return self._send(404, {"success": False, "error": "not found"})
+
+    def _sse(self, log_type):
+        """Server-Sent Events tail of a log file. Limited connections; auto-expires."""
+        global SSE_COUNT
+        if log_type not in LOG_TYPES:
+            return self._send(400, {"success": False, "error": "invalid log type"})
+        with SSE_LOCK:
+            if SSE_COUNT >= MAX_SSE:
+                return self._send(429, {"success": False, "error": "too many live streams"})
+            SSE_COUNT += 1
+        path = log_path(log_type)
+        try:
+            pos = os.path.getsize(path) if os.path.exists(path) else 0
+        except OSError:
+            pos = 0
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            deadline = time.time() + 300
+            beat = 0
+            while time.time() < deadline:
+                time.sleep(2)
+                try:
+                    size = os.path.getsize(path) if os.path.exists(path) else 0
+                    if size < pos:
+                        pos = 0  # file was truncated / cleared
+                    if size > pos:
+                        with open(path, "rb") as f:
+                            f.seek(pos)
+                            chunk = f.read(size - pos)
+                        pos = size
+                        lines = chunk.decode("utf-8", "replace").splitlines()
+                        payload = json.dumps({"type": log_type, "lines": lines[-100:]}, ensure_ascii=False)
+                        self.wfile.write(("data: " + payload + "\n\n").encode("utf-8"))
+                        self.wfile.flush()
+                    beat += 1
+                    if beat % 8 == 0:
+                        self.wfile.write(b": ping\n\n")
+                        self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            with SSE_LOCK:
+                SSE_COUNT -= 1
 
     def _send_json_with_headers(self, code, payload, headers):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -444,6 +676,7 @@ class Server(ThreadingHTTPServer):
 
 if __name__ == "__main__":
     threading.Thread(target=proxy_watcher, daemon=True).start()
+    threading.Thread(target=subscriptions.watcher, daemon=True).start()
     log("listening on 0.0.0.0:%d (token %s, active kernel %s)" %
         (PORT, "set" if TOKEN else "MISSING", kernels.active_version() or "NONE"))
     Server(("0.0.0.0", PORT), Handler).serve_forever()

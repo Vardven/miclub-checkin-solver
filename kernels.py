@@ -35,7 +35,6 @@ DEFAULT_PARAMS = {
     "dataCheckWorkers": 8,
     "oldCheckWorkers": 16,
     "sampleSize": 900,
-    "subscriptionIntervalMin": 30,
     "logRetention": 2000,
     "xiaomiK": "3dc42a135a8d45118034d1ab68213073",
     "customProxies": "",
@@ -61,7 +60,6 @@ PARAM_BOUNDS = {
     "dataCheckWorkers": (1, 128),
     "oldCheckWorkers": (1, 128),
     "sampleSize": (0, 20000),
-    "subscriptionIntervalMin": (5, 1440),
     "logRetention": (100, 50000),
 }
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -141,14 +139,111 @@ def active_version():
     return ""
 
 
+# The registry keeps exactly three slots: previous (rollback), current (active),
+# next (the installed update candidate). Anything else is pruned.
+SLOTS = ("previous", "current", "next")
+
+
+def _active_data():
+    d = _read_json(ACTIVE_FILE, {})
+    return d if isinstance(d, dict) else {}
+
+
+def _write_active(current, previous="", next_version="", activated_at=None):
+    d = _active_data()
+    data = {
+        "version": current or "",
+        "previous": previous or "",
+        "next": next_version or "",
+        "activatedAt": activated_at or d.get("activatedAt") or int(time.time()),
+    }
+    with _lock:
+        _atomic_json(ACTIVE_FILE, data)
+    return data
+
+
+def roles():
+    """Return the three validated slots; stale pointers are reported as empty."""
+    installed = {m["version"] for m in list_kernels()}
+    cur = active_version()
+    d = _active_data()
+    prev = str(d.get("previous") or "")
+    nxt = str(d.get("next") or "")
+    if prev not in installed or prev == cur:
+        prev = ""
+    if nxt not in installed or nxt == cur or nxt == prev:
+        nxt = ""
+    return {"current": cur, "previous": prev, "next": nxt}
+
+
+def _remove_dir(version):
+    d = kernel_dir(version)
+    if not d or not os.path.isdir(d):
+        return False
+    import shutil
+    for link in ("node_modules", "models"):
+        p = os.path.join(d, link)
+        if os.path.islink(p):
+            os.unlink(p)
+    shutil.rmtree(d, ignore_errors=True)
+    p = params_path(version)
+    if p and os.path.isfile(p):
+        os.unlink(p)
+    return True
+
+
+def prune():
+    """Keep only previous/current/next; delete every other version and its params."""
+    r = roles()
+    keep = {r[k] for k in ("previous", "current", "next") if r[k]}
+    removed = []
+    for m in list_kernels():
+        if m["version"] not in keep:
+            if _remove_dir(m["version"]):
+                removed.append(m["version"])
+    d = _active_data()
+    want = {"version": r["current"], "previous": r["previous"], "next": r["next"]}
+    if any(d.get(k, "") != v for k, v in want.items()):
+        _write_active(r["current"], r["previous"], r["next"])
+    return removed
+
+
+def after_install(version):
+    """Called after a new kernel version is installed (CLI install.sh or panel API).
+
+    Never activates it: it becomes the `next` candidate, replacing any older one,
+    then the registry is pruned back to three versions.
+    """
+    if not valid_name(version) or not _meta(version):
+        return {"success": False, "error": "kernel not found"}
+    r = roles()
+    cur = r["current"]
+    if not cur:
+        _write_active(version, "", "")
+    elif version not in (cur, r["previous"], r["next"]):
+        _write_active(cur, r["previous"], version)
+    prune()
+    return {"success": True, "version": cur or version, "active": roles()["current"]}
+
+
 def activate(version):
     m = _meta(version)
     if not m:
         return {"success": False, "error": "kernel not found"}
     if not m["healthy"]:
         return {"success": False, "error": "kernel incomplete"}
-    with _lock:
-        _atomic_json(ACTIVE_FILE, {"version": version, "activatedAt": int(time.time())})
+    r = roles()
+    cur = r["current"]
+    if version == cur:
+        return {"success": True, "version": version}
+    if version == r["next"]:          # update to the next version
+        prev, nxt = cur, ""
+    elif version == r["previous"]:    # roll back, old current becomes next
+        prev, nxt = "", cur
+    else:                            # activating an arbitrary installed version
+        prev, nxt = cur, ""
+    _write_active(version, prev, nxt)
+    prune()
     return {"success": True, "version": version}
 
 
@@ -226,10 +321,12 @@ def fetch_kernel(branch="main"):
                 h.update(f.read())
         version = "%s-%s" % (branch, h.hexdigest()[:8])
         if os.path.isfile(os.path.join(kernel_dir(version), "kernel.json")):
+            after_install(version)  # converge slots even when nothing new was fetched
             return {"success": True, "version": version, "alreadyInstalled": True}
         r = register(src, version, {"branch": branch, "commit": "", "source": "panel"})
         if r.get("success"):
             r["alreadyInstalled"] = False
+            after_install(version)
         return r
     except Exception as exc:  # noqa: BLE001
         return {"success": False, "error": str(exc)[:300]}
@@ -240,18 +337,9 @@ def fetch_kernel(branch="main"):
 def remove(version):
     if version == active_version():
         return {"success": False, "error": "cannot remove active kernel"}
-    d = kernel_dir(version)
-    if not d or not os.path.isdir(d):
+    if not _remove_dir(version):
         return {"success": False, "error": "kernel not found"}
-    import shutil
-    for link in ("node_modules", "models"):
-        p = os.path.join(d, link)
-        if os.path.islink(p):
-            os.unlink(p)
-    shutil.rmtree(d, ignore_errors=True)
-    p = os.path.join(PARAMS_DIR, version + ".json")
-    if os.path.isfile(p):
-        os.unlink(p)
+    prune()  # clear a previous/next slot that pointed at the removed version
     return {"success": True}
 
 
@@ -387,6 +475,63 @@ def metrics():
     }
 
 
+# ---- Global (version-independent) panel settings -------------------------------
+SETTINGS_FILE = os.path.join(CONFIG_DIR, "settings.json")
+DEFAULT_SETTINGS = {
+    "securityMode": "all",     # all | localhost | whitelist
+    "ipWhitelist": "",         # comma / whitespace separated IPs
+}
+SECURITY_MODES = ("all", "localhost", "whitelist")
+
+
+def read_settings():
+    saved = _read_json(SETTINGS_FILE, {})
+    if not isinstance(saved, dict):
+        saved = {}
+    out = dict(DEFAULT_SETTINGS)
+    for k, v in saved.items():
+        if k in DEFAULT_SETTINGS:
+            out[k] = v
+    if out["securityMode"] not in SECURITY_MODES:
+        out["securityMode"] = "all"
+    return out
+
+
+def write_settings(patch):
+    if not isinstance(patch, dict):
+        return {"success": False, "error": "invalid payload"}
+    cur = read_settings()
+    if "securityMode" in patch:
+        mode = str(patch["securityMode"])
+        if mode not in SECURITY_MODES:
+            return {"success": False, "error": "invalid securityMode"}
+        cur["securityMode"] = mode
+    if "ipWhitelist" in patch:
+        cur["ipWhitelist"] = str(patch["ipWhitelist"])[:2000]
+    with _lock:
+        _atomic_json(SETTINGS_FILE, cur)
+    return {"success": True, "settings": cur}
+
+
+def panel_allowed(ip):
+    """Access guard for the web panel / management API only.
+
+    The two solving endpoints (/solve, /xiaomi/checkin-token) are never restricted
+    so tightening the panel cannot break the Cloudflare Worker caller.
+    """
+    s = read_settings()
+    mode = s["securityMode"]
+    local = ip in ("127.0.0.1", "::1", "localhost") or str(ip).startswith("127.")
+    if local:
+        return True
+    if mode == "localhost":
+        return False
+    if mode == "whitelist":
+        allowed = {x.strip() for x in re.split(r"[,\s]+", s["ipWhitelist"]) if x.strip()}
+        return ip in allowed
+    return True
+
+
 def status():
     v = active_version()
     m = _meta(v)
@@ -401,6 +546,7 @@ def status():
     return {
         "ok": True,
         "activeVersion": v,
+        "roles": roles(),
         "kernel": {k: m.get(k) for k in ("version", "branch", "commit", "installedAt", "healthy")} if m else None,
         "kernels": len(list_kernels()),
         "proxies": proxies,

@@ -28,6 +28,7 @@ def redirect(tmp):
     kernels.PROXY_FILE = os.path.join(tmp, "cn_proxies.txt")
     kernels.CUSTOM_FILE = os.path.join(tmp, "custom_proxies.txt")
     kernels.SUBS_FILE = os.path.join(kernels.CONFIG_DIR, "subscriptions.json")
+    kernels.SETTINGS_FILE = os.path.join(kernels.CONFIG_DIR, "settings.json")
     os.makedirs(kernels.KERNELS_DIR, exist_ok=True)
     os.makedirs(kernels.LOG_DIR, exist_ok=True)
 
@@ -123,7 +124,64 @@ try:
     check("params removed", os.path.exists(kernels.params_path("v1")), False)
     check("active intact after remove", kernels.active_version(), "v2")
 
-    print("TOTAL 52 FAILED", FAILED)
+    # ---- three-slot registry: previous / current / next ----
+    tmp2 = tempfile.mkdtemp(prefix="solver-slots-test-")
+    redirect(tmp2)
+    src2 = make_src(tmp2)
+    kernels.register(src2, "v1", {"branch": "test"})
+    kernels.after_install("v1")
+    check("first install activates", kernels.roles(),
+          {"current": "v1", "previous": "", "next": ""})
+    kernels.register(src2, "v2", {"branch": "test"})
+    kernels.after_install("v2")
+    check("second install becomes next", kernels.roles()["next"], "v2")
+    kernels.register(src2, "v3", {"branch": "test"})
+    kernels.after_install("v3")
+    check("next replaced", kernels.roles()["next"], "v3")
+    check("older candidate pruned", [m["version"] for m in kernels.list_kernels()], ["v1", "v3"])
+
+    kernels.activate("v3")
+    check("update sets previous", kernels.roles(),
+          {"current": "v3", "previous": "v1", "next": ""})
+    kernels.register(src2, "v4", {"branch": "test"})
+    kernels.after_install("v4")
+    check("new next after update", kernels.roles()["next"], "v4")
+    check("still only 3 versions", len(kernels.list_kernels()), 3)
+
+    kernels.activate("v1")
+    check("rollback makes old current the next", kernels.roles(),
+          {"current": "v1", "previous": "", "next": "v3"})
+    check("v4 pruned on rollback path", [m["version"] for m in kernels.list_kernels()], ["v1", "v3"])
+    kernels.activate("v3")
+    check("forward again", kernels.roles(),
+          {"current": "v3", "previous": "v1", "next": ""})
+    kernels.after_install("v3")
+    check("reinstalling active is a no-op", kernels.roles(),
+          {"current": "v3", "previous": "v1", "next": ""})
+    kernels.remove("v1")
+    check("removing previous clears slot", kernels.roles()["previous"], "")
+    check("active intact after slot prune", kernels.active_version(), "v3")
+
+    kernels.register(src2, "v5", {"branch": "test"})
+    kernels.after_install("v5")
+    check("three slots max", sorted(m["version"] for m in kernels.list_kernels()), ["v3", "v5"])
+    check("new candidate is next", kernels.roles()["next"], "v5")
+
+    # ---- global settings / panel access guard ----
+    check("default security mode", kernels.read_settings()["securityMode"], "all")
+    check("default allows any ip", kernels.panel_allowed("8.8.8.8"), True)
+    kernels.write_settings({"securityMode": "localhost"})
+    check("localhost mode blocks remote", kernels.panel_allowed("8.8.8.8"), False)
+    check("localhost mode allows loopback", kernels.panel_allowed("127.0.0.1"), True)
+    kernels.write_settings({"securityMode": "whitelist", "ipWhitelist": "1.2.3.4, 5.6.7.8"})
+    check("whitelist allows listed", kernels.panel_allowed("5.6.7.8"), True)
+    check("whitelist blocks others", kernels.panel_allowed("8.8.8.8"), False)
+    check("whitelist keeps loopback", kernels.panel_allowed("127.0.0.1"), True)
+    check("invalid mode rejected", kernels.write_settings({"securityMode": "evil"})["success"], False)
+    check("invalid mode unchanged", kernels.read_settings()["securityMode"], "whitelist")
+    shutil.rmtree(tmp2, ignore_errors=True)
+
+    print("TOTAL 76 FAILED", FAILED)
     sys.exit(1 if FAILED else 0)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
