@@ -47,6 +47,14 @@ try:
     check("parse base64", sub.parse_nodes(b64), ["8.8.4.4:1080", "1.1.2.2:2000"])
     check("parse empty", sub.parse_nodes(""), [])
     check("parse dedupe", sub.parse_nodes("1.2.3.4:1080\n1.2.3.4:1080"), ["1.2.3.4:1080"])
+    import json as _json
+    json_obj = _json.dumps({"data": [{"ip": "11.22.33.44", "port": 1080},
+                                     {"ip": "55.66.77.88", "port": "2000"},
+                                     {"ip": "192.168.1.1", "port": 8080}]})
+    check("parse json object", sub.parse_nodes(json_obj), ["11.22.33.44:1080", "55.66.77.88:2000"])
+    check("parse json array", sub.parse_nodes(_json.dumps([{"ip": "8.8.4.4", "port": 1080}])),
+          ["8.8.4.4:1080"])
+    check("parse json invalid falls through", sub.parse_nodes("{not json}\n1.2.3.4:1080"), ["1.2.3.4:1080"])
 
     # ---- SSRF guard (no network) ----
     for url in ("http://127.0.0.1/x", "http://192.168.1.1/x", "http://10.0.0.1/x",

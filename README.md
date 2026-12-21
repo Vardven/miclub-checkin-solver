@@ -111,8 +111,8 @@ POST /solve  ──▶ python kernels/<版本>/kernel_solve.py <gt> <challenge>�
 ```
 
 - 小米按请求出口 IP 决定验证类型：中国大陆出口为 `t=7` 极验点选，境外出口（如 Cloudflare Worker）为 `t=4` reCAPTCHA Enterprise。因此本服务通过中国大陆代理去申请挑战并走完验证，调用方不需要自己处理 t=4。
-- 代理池来自公开免费 SOCKS5 列表，可用率很低且易失效；`refresh_proxies.py` 会对候选代理逐个发真实 `/captcha/v2/data` 请求，只保留返回 `t=7` 的出口。
-- 免费列表全挂时可以填自己的节点：`custom_proxies.txt`（或 `CUSTOM_PROXIES` 环境变量），这些节点会被优先验证并保底保留，详见「自定义代理节点」。
+- **本项目不内置任何代理来源或代理节点，作者也不提供代理。** 代理池只来自用户自己添加的节点：`custom_proxies.txt`（或 `CUSTOM_PROXIES` 环境变量）、面板「代理订阅」拉取并缓存的节点，以及上一轮存活的节点。程序**不会抓取任何公开免费代理列表**。
+- `refresh_proxies.py` 只负责对这些用户节点逐个发真实 `/captcha/v2/data` 请求做筛查，保留返回 `t=7` 的出口；节点可用性取决于你自己添加的节点质量，详见「自定义代理节点」与「代理订阅」。
 
 ## 接口
 
@@ -178,7 +178,7 @@ sed -i "s/^SOLVER_TOKEN=.*/SOLVER_TOKEN=$(openssl rand -hex 32)/" .env
 python -u host_app.py
 ```
 
-> 首次请求 `/xiaomi/checkin-token` 会自动触发代理刷新（约 3~8 分钟），期间接口会返回失败提示；可手动运行 `python3 refresh_proxies.py` 预热 `cn_proxies.txt`。
+> 首次请求 `/xiaomi/checkin-token` 会自动验证一次你已添加的节点（耗时取决于节点数量），期间接口可能返回失败提示；**尚未添加任何节点时求解会失败**，请先到面板「代理节点」或「代理订阅」添加。
 
 systemd 单元示例（路径按实际修改，`WorkingDirectory` 必须是仓库根目录，模型会下载到其下的 `models/`）：
 
@@ -223,17 +223,16 @@ docker compose up -d --build
 | `XIAOMI_K` | 否 | 小米 H5 公共 k 值 | 小米验证公共参数（不是密钥） |
 | `CUSTOM_PROXIES` | 否 | 空 | 自定义节点，逗号 / 空格 / 分号分隔；与 `custom_proxies.txt` 合并生效 |
 | `CUSTOM_PROXIES_FILE` | 否 | `custom_proxies.txt` | 自定义节点文件路径 |
-| `CONFIG_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/config` 的超时（秒）；免费代理慢，不建议低于 12 |
-| `SAMPLE_CONFIG_TIMEOUT_SEC` | 否 | `10` | 大列表抽样阶段的超时（秒） |
+| `CONFIG_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/config` 的超时（秒）；代理普遍较慢，不建议低于 12 |
 | `DATA_TIMEOUT_SEC` | 否 | `15` | 验证 `/captcha/v2/data` 的超时（秒） |
-| `CN_CHECK_WORKERS` / `SAMPLE_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `48` / `8` | 各阶段并发数 |
-| `SAMPLE_SIZE` | 否 | `900` | 大列表抽样上限 |
+| `CN_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `8` | 订阅节点 config 阶段 / data 阶段并发数 |
+| `SAMPLE_SIZE` | 否 | `900` | 订阅节点每轮参与筛查的上限，防止大订阅拖慢整轮 |
 
 面板「设置」页还能改**访问安全**：`securityMode`（`all` 对外开放 / `localhost` 仅本机 / `whitelist` IP 白名单）与 `ipWhitelist`，存在 `config/settings.json`。它**只限制管理面板与 `/api/` 管理接口**，两个签到求解接口不受影响，收紧面板不会打断调用方；本机 127.0.0.1 始终允许，避免把自己锁在外面。公网部署建议「仅本机 + SSH 隧道」或反向代理 + HTTPS。
 
 ### 代理订阅
 
-面板「代理订阅」页可以填订阅链接、设置拉取间隔（默认 30 分钟）、手动立即拉取、启停与删除订阅、预览解析出的节点。拉取后的节点写入 `config/subscription_nodes.txt`，由激活内核的 `refresh_proxies.py` 作为**额外筛查候选**——订阅节点不保底入池，仍需通过 `reCAPTCHA=false` 且 `t=7` 验证。
+面板「代理订阅」页可以填**你自己**的订阅链接、设置拉取间隔（默认 30 分钟）、手动立即拉取、启停与删除订阅、预览解析出的节点。仓库与安装脚本**不预置任何订阅链接**。拉取后的节点写入 `config/subscription_nodes.txt`，由激活内核的 `refresh_proxies.py` 作为**筛查候选**——订阅节点不保底入池，仍需通过 `reCAPTCHA=false` 且 `t=7` 验证。
 
 - 支持纯文本 `ip:port`、Clash YAML（`server` + `port`）、base64 三种格式。
 - 订阅配置存 `config/subscriptions.json`（含每个订阅的上次拉取时间、节点数、失败原因），不在仓库里。
@@ -241,7 +240,7 @@ docker compose up -d --build
 
 ### 自定义代理节点
 
-免费代理列表可用率极低，推荐填自己的节点作为保底。一键安装会生成 `custom_proxies.txt`（升级重装不会覆盖）：
+本项目不内置任何代理节点，请自行添加。一键安装会生成空的 `custom_proxies.txt` 模板（升级重装不会覆盖）：
 
 ```bash
 cp custom_proxies.txt.example custom_proxies.txt   # 手动部署时
@@ -256,14 +255,14 @@ socks5://5.6.7.8:2000
 
 - 只支持**无认证**的 SOCKS5（Playwright 侧无法透传用户名密码），节点需为大陆出口，否则拿不到 `t=7`。
 - 每次刷新时自定义节点**优先做完整验证**（`reCAPTCHA=false` 且 `t=7`），通过验证的排在代理池最前面。
-- 即使本轮验证没通过，自定义节点也**保底写入** `cn_proxies.txt`，避免免费源全挂时中继无代理可用；失效节点由服务端的临时降权机制处理。
+- 即使本轮验证没通过，自定义节点也**保底写入** `cn_proxies.txt`，避免节点临时失效时中继无代理可用；失效节点由服务端的临时降权机制处理。
 - Docker / 不想编辑文件时，可在 `.env` 写 `CUSTOM_PROXIES=1.2.3.4:1080,5.6.7.8:2000`；两种方式会合并去重。
 - 改完无需重启，等下次刷新（默认 30 分钟）或手动跑 `.venv/bin/python refresh_proxies.py` 立即生效。
 - 也可以直接在**面板「代理节点」页**编辑节点、查看代理池状态（来源 / 最近成功 / 临时降权）、点「立即刷新代理池」并查看进度；效果和编辑文件一致。
 
 运行时文件（均已在 `.gitignore` 忽略，**不要提交这些，尤其不要提交 `.env`**）：
 
-- `cn_proxies.txt`：可用中国大陆代理列表，由 `refresh_proxies.py` 写入
+- `cn_proxies.txt`：用户添加的节点经筛查后生成的可用代理池，由 `refresh_proxies.py` 写入
 - `custom_proxies.txt`：用户自定义节点（从 `custom_proxies.txt.example` 复制后编辑）
 - `config/subscriptions.json`、`config/subscription_nodes.txt`、`config/settings.json`：订阅配置、订阅节点缓存、面板安全设置
 - `models/`：ClickPy 的 ONNX 模型（`yolov11n_captcha.onnx`、`siamese.onnx`）
@@ -311,7 +310,7 @@ miclub-checkin-solver/
 │   ├── settings.json         # 面板访问安全设置
 │   ├── subscriptions.json    # 订阅列表与状态
 │   └── subscription_nodes.txt# 订阅节点缓存（筛查候选）
-├── cn_proxies.txt           # 可用代理池
+├── cn_proxies.txt           # 用户节点筛查结果
 ├── custom_proxies.txt       # 自定义节点（升级不覆盖）
 ├── logs/runs.jsonl          # 结构化求解记录（面板日志与成功率来源）
 ├── logs/service.log、logs/cn_proxies.log
@@ -328,8 +327,9 @@ miclub-checkin-solver/
 | [bili_ticket_gt_python](https://github.com/Amorter/biliTicker_gt) | 0.3.3 | **AGPL-3.0** | 极验 v3 滑块/点选识别库（Rust/Python 绑定 + ONNX 模型，模型首次运行时从 modelscope 下载）。本服务的 `key.py`、`/solve` 直接调用它 |
 | [playwright](https://github.com/microsoft/playwright) | 1.66.x | Apache-2.0 | 无头浏览器自动化，操作小米验证页 |
 | Chromium | 随 Playwright 安装 | BSD-style 等开源许可 | Playwright 下载的浏览器 |
-| [cryptography](https://github.com/pyca/cryptography) | >=41 | Apache-2.0 / BSD | 仅 `refresh_proxies.py` 用于构造小米 data 请求做代理探测 |
-| 公开免费代理列表 | - | 各列表站点条款 | proxifly / proxyscrape / geonode / TheSpeedX 等，仅用于代理发现 |
+| [cryptography](https://github.com/pyca/cryptography) | >=41 | Apache-2.0 / BSD | 仅 `refresh_proxies.py` 用于构造小米 data 请求做节点验证 |
+
+本项目不随附任何第三方代理列表、订阅地址或节点数据，相关许可与可用性由添加节点的用户自行负责。
 
 ### bili_ticket_gt_python 作者的额外声明（摘自其 README，请一并遵守）
 
@@ -344,5 +344,5 @@ miclub-checkin-solver/
 
 - 本项目仅供个人学习、技术研究与辅助无障碍使用，**禁止任何商业用途**，禁止用于违法犯罪、黑灰产或绕过网站安全机制攻击他人。
 - 本项目与小米、极验（GeeTest）官方无关；使用自动化完成小米社区任务可能违反相关平台规则，存在账号被限制、成长值清零等风险，一切后果由使用者自行承担。
-- 免费代理池来自公开互联网，不保证可用性、速度与安全性；请自行评估代理带来的隐私与安全风险。
+- 作者不提供任何代理、订阅或节点；节点由使用者自行添加，其可用性、合法性、速度与安全性由使用者自行评估并承担全部责任。
 - 本项目按「现状」提供，不附带任何明示或暗示的担保。

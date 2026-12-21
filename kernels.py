@@ -28,10 +28,8 @@ KERNEL_FILES = ("kernel.json", "run_checkin.mjs", "key.py", "kernel_solve.py", "
 # Per-version, panel-editable parameters. Values are pushed to kernel subprocesses as env.
 DEFAULT_PARAMS = {
     "configTimeoutSec": 15,
-    "sampleConfigTimeoutSec": 10,
     "dataTimeoutSec": 15,
     "cnCheckWorkers": 16,
-    "sampleCheckWorkers": 48,
     "dataCheckWorkers": 8,
     "oldCheckWorkers": 16,
     "sampleSize": 900,
@@ -41,10 +39,8 @@ DEFAULT_PARAMS = {
 }
 PARAM_ENV = {
     "configTimeoutSec": "CONFIG_TIMEOUT_SEC",
-    "sampleConfigTimeoutSec": "SAMPLE_CONFIG_TIMEOUT_SEC",
     "dataTimeoutSec": "DATA_TIMEOUT_SEC",
     "cnCheckWorkers": "CN_CHECK_WORKERS",
-    "sampleCheckWorkers": "SAMPLE_CHECK_WORKERS",
     "dataCheckWorkers": "DATA_CHECK_WORKERS",
     "oldCheckWorkers": "OLD_CHECK_WORKERS",
     "sampleSize": "SAMPLE_SIZE",
@@ -53,10 +49,8 @@ PARAM_ENV = {
 }
 PARAM_BOUNDS = {
     "configTimeoutSec": (3, 60),
-    "sampleConfigTimeoutSec": (3, 60),
     "dataTimeoutSec": (3, 60),
     "cnCheckWorkers": (1, 128),
-    "sampleCheckWorkers": (1, 256),
     "dataCheckWorkers": (1, 128),
     "oldCheckWorkers": (1, 128),
     "sampleSize": (0, 20000),

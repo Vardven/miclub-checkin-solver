@@ -61,7 +61,7 @@ printf '==============================================\n'
 printf '  miclub-checkin-solver 一键安装\n'
 printf '  某米社区签到自动验证服务（AGPL-3.0）\n'
 printf '==============================================\n\n'
-info "安装过程会询问：安装目录、服务端口、访问令牌、是否配置 systemd、是否预热代理池。"
+info "安装过程会询问：安装目录、服务端口、访问令牌、是否配置 systemd、是否立即验证已添加的节点。"
 info "每一步直接回车即可使用括号里的默认值。"
 if [ "$CAN_PROMPT" = 0 ]; then
   info "当前没有交互终端，将使用环境变量或默认值（也可用 INSTALL_DIR / PORT / SOLVER_TOKEN / ENABLE_SYSTEMD / PREWARM_PROXY 预先指定）。"
@@ -384,15 +384,16 @@ else
   info "未启用 systemd。手动启动命令：cd $INSTALL_DIR && .venv/bin/python -u host_app.py"
 fi
 
-# ---------- 可选：预热代理池 ----------
-if confirm "现在预热中国代理池？首次约需 3~8 分钟（选 N 则首次签到请求时自动刷新）" "N" PREWARM_PROXY; then
-  step "预热代理池（抓取公开代理列表并逐个验证小米 t=7）"
+# ---------- 可选：立即验证用户已添加的节点 ----------
+# 项目不内置也不抓取任何公开代理列表；这里只验证用户自己在面板/文件里填的节点。
+if confirm "现在立即验证你已添加的代理节点？（还没添加节点可选 N，装好后到面板添加）" "N" PREWARM_PROXY; then
+  step "验证用户节点（逐个发真实请求，只保留 t=7 可用出口）"
   if (cd "$VERSION_DIR" && SOLVER_HOME="$INSTALL_DIR" CUSTOM_PROXIES_FILE="$INSTALL_DIR/custom_proxies.txt" \
         "$INSTALL_DIR/.venv/bin/python" refresh_proxies.py >>"$LOG_FILE" 2>&1); then
     PROXY_COUNT=$(grep -cve '^[[:space:]]*$' "$INSTALL_DIR/cn_proxies.txt" 2>/dev/null || echo 0)
-    info "代理池预热完成，当前可用代理：${PROXY_COUNT} 个"
+    info "验证完成，当前可用代理：${PROXY_COUNT} 个（为 0 表示尚未添加节点或节点暂不可用）"
   else
-    warn "代理池预热失败（免费代理源不稳定，服务运行后会自动重试），详见 $LOG_FILE"
+    warn "节点验证失败（节点可能暂时不可用，服务运行后会自动重试），详见 $LOG_FILE"
   fi
 fi
 
@@ -438,8 +439,8 @@ fi
 info "  CAPTCHA_API_KEY   = ${TOKEN}"
 info "注意：Workers 的 fetch 不能直接请求裸 IP（会 403 error code: 1003），请使用上面的域名形式（sslip.io 会把 IP 解析回你的服务器；也可换成自己的域名 + A 记录）。"
 printf '\n'
-info "首次调用 /xiaomi/checkin-token 会自动刷新中国代理池（约 3~8 分钟），期间失败属于正常现象。"
-info "免费代理源不稳定时，可编辑 $INSTALL_DIR/custom_proxies.txt 填入自己的 SOCKS5 节点（每行 host:port），节点会被优先使用并保底保留。"
+warn "本项目不内置任何代理来源或节点，作者也不提供代理。请自行到管理面板「代理节点」填入自己的 SOCKS5 节点，或在「代理订阅」添加订阅；未添加节点前求解接口会失败。"
+info "也可编辑 $INSTALL_DIR/custom_proxies.txt（每行 host:port），节点会被优先使用并保底保留；首次调用 /xiaomi/checkin-token 会自动验证一次。"
 info "升级：再次运行同一行安装命令即可（安装新内核版本但不会自动切换；保留 .env / models / 代理池 / 自定义节点 / 订阅 / 日志 / 当前激活版本）。"
 info "面板功能：代理节点、代理订阅、打码日志、设置、内核版本热切换都在管理面板里完成。"
 info "安装日志：$LOG_FILE"

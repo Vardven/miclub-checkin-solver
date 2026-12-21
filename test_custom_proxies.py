@@ -70,10 +70,13 @@ NORM = [
 for name, raw, expected in NORM:
     check("normalize " + name, rp.normalize_proxy(raw), expected)
 
-# 放宽后的筛查参数（免费代理 6 秒超时会大量误杀）
+# 放宽后的筛查参数（代理 6 秒超时会大量误杀）
 check("config timeout >= 12s", rp.CONFIG_TIMEOUT >= 12, True)
 check("data timeout >= 12s", rp.DATA_TIMEOUT >= 12, True)
 check("CN workers <= 24", rp.CN_WORKERS <= 24, True)
+# 项目不内置任何代理来源，也不保留抓取公开列表的能力
+check("no builtin source lists", hasattr(rp, "CN_SOURCES") or hasattr(rp, "SOURCES"), False)
+check("no public-list fetcher", hasattr(rp, "fetch") or hasattr(rp, "parse"), False)
 
 tmpd = tempfile.mkdtemp(prefix="solver-custom-")
 saved = {k: os.environ.get(k) for k in ("CUSTOM_PROXIES_FILE", "CUSTOM_PROXIES")}
@@ -102,28 +105,31 @@ finally:
 # 输出编排：验证通过的优先，自定义节点保底保留，且不重复
 check("verified custom first",
       rp.compose_output(["a:1", "b:2"], ["b:2", "c:3"]), ["b:2", "a:1", "c:3"])
-check("custom kept when free lists empty",
+check("custom kept when nothing verified",
       rp.compose_output([], ["c:3"]), ["c:3"])
 check("no duplicates",
       rp.compose_output(["a:1"], ["a:1"]), ["a:1"])
 check("verified only",
       rp.compose_output(["a:1", "b:2"], []), ["a:1", "b:2"])
 
-# 回归：完整跑一次 main（全部网络与验证函数 mock 掉），
+# 回归：完整跑一次 main（全部验证函数 mock 掉），候选只来自用户自定义节点与订阅缓存，
 # 确保 data 阶段写进代理池的只有地址字符串，不会把 data_is_t7 的布尔返回值混进去。
 tmpd2 = tempfile.mkdtemp(prefix="solver-main-")
-saved2 = {k: os.environ.get(k) for k in ("CUSTOM_PROXIES_FILE", "CUSTOM_PROXIES")}
-_state = (rp.OUT, rp.LOCK, rp.fetch, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE)
+saved2 = {k: os.environ.get(k) for k in ("CUSTOM_PROXIES_FILE", "CUSTOM_PROXIES", "SUBS_NODES_FILE")}
+_state = (rp.OUT, rp.LOCK, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE)
 try:
     rp.OUT = os.path.join(tmpd2, "cn_proxies.txt")
     rp.LOCK = os.path.join(tmpd2, "cn_proxies.lock")
     custom_path = os.path.join(tmpd2, "custom.txt")
     with open(custom_path, "w") as f:
         f.write("1.2.3.4:1080\n")
+    subs_path = os.path.join(tmpd2, "subscription_nodes.txt")
+    with open(subs_path, "w") as f:
+        f.write("5.6.7.8:2000\n9.9.9.9:3000\n")
     os.environ["CUSTOM_PROXIES_FILE"] = custom_path
+    os.environ["SUBS_NODES_FILE"] = subs_path
     os.environ.pop("CUSTOM_PROXIES", None)
-    rp.SAMPLE_SIZE = 0
-    rp.fetch = lambda url: "5.6.7.8:2000\n9.9.9.9:3000\n"
+    rp.SAMPLE_SIZE = 2000
     rp.config_ok = lambda px, timeout=None: True
     rp.data_is_t7 = lambda px, timeout=None: True
     rp.main()
@@ -134,9 +140,15 @@ try:
         lines = []
     check("main writes only proxy strings", all(rp.normalize_proxy(l) == l for l in lines) and bool(lines), True)
     check("main keeps custom node", "1.2.3.4:1080" in lines, True)
-    check("main adds verified free node", "5.6.7.8:2000" in lines, True)
+    check("main adds verified subscription node", "5.6.7.8:2000" in lines, True)
+    # 没有任何用户节点时也不应崩溃，且不写出新代理池
+    rp.OUT = os.path.join(tmpd2, "empty_pool.txt")
+    os.environ["SUBS_NODES_FILE"] = os.path.join(tmpd2, "no_such_file.txt")
+    os.environ["CUSTOM_PROXIES_FILE"] = os.path.join(tmpd2, "no_such_custom.txt")
+    rp.main()
+    check("empty user input creates no pool", os.path.exists(rp.OUT), False)
 finally:
-    (rp.OUT, rp.LOCK, rp.fetch, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE) = _state
+    (rp.OUT, rp.LOCK, rp.config_ok, rp.data_is_t7, rp.SAMPLE_SIZE) = _state
     for k, v in saved2.items():
         if v is None:
             os.environ.pop(k, None)

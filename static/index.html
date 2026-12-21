@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>验证服务管理面板</title>
-<link rel="stylesheet" href="/static/styles.css?v=3">
+<link rel="stylesheet" href="/static/styles.css?v=4">
 </head>
 <body>
 <div id="login" class="login-wrap">
@@ -69,7 +69,7 @@
     <section id="view-proxies" class="view" hidden>
       <div class="card">
         <div class="card-title">自定义代理节点</div>
-        <div class="hint-block">每行一个 <code>host:port</code>，支持 <code>socks5://</code> 前缀与 <code>#</code> 注释（行首加 # 即停用）。这些节点每次刷新优先验证，且即使本轮验证没通过也会保底保留；必须是大陆出口。保存后下一次刷新生效。</div>
+        <div class="hint-block">本项目<b>不内置任何代理来源或节点，作者也不提供代理</b>，请自行填写自己的节点，或到「代理订阅」页添加订阅。每行一个 <code>host:port</code>，支持 <code>socks5://</code> 前缀与 <code>#</code> 注释（行首加 # 即停用）。这些节点每次刷新优先验证，且即使本轮验证没通过也会保底保留；必须是大陆出口。保存后下一次刷新生效。</div>
         <textarea id="custom-text" class="mono" rows="6" spellcheck="false"></textarea>
         <div class="card-actions"><span class="hint" id="custom-state"></span><button id="save-custom" class="btn primary">保存节点</button></div>
       </div>
@@ -147,6 +147,6 @@
     </section>
   </main>
 </div>
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=4"></script>
 </body>
 </html>

@@ -100,9 +100,26 @@ def normalize_proxy(line):
 
 
 def parse_nodes(text):
-    """Parse plain ip:port, Clash YAML and base64 subscription bodies."""
+    """Parse plain ip:port, Clash YAML, base64 and JSON proxy lists."""
     if not text:
         return []
+    stripped = text.strip()
+    if stripped.startswith("{") or stripped.startswith("["):
+        try:
+            d = json.loads(stripped)
+            items = d.get("data") if isinstance(d, dict) else d
+            if isinstance(items, dict):
+                items = items.get("proxies") or items.get("data") or []
+            found = []
+            for it in items or []:
+                if isinstance(it, dict) and it.get("ip") and it.get("port"):
+                    px = normalize_proxy("%s:%s" % (it["ip"], it["port"]))
+                    if px and px not in found:
+                        found.append(px)
+            if found:
+                return found
+        except (ValueError, TypeError):
+            pass
     compact = re.sub(r"\s+", "", text)
     if len(compact) > 16 and re.fullmatch(r"[A-Za-z0-9+/=]+", compact):
         try:

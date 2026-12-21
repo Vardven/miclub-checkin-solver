@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Collect free SOCKS5 proxies and keep only ones that Xiaomi treats as mainland-China
-exits: the captcha config says reCAPTCHA is off AND an actual /captcha/v2/data request
-returns a GeeTest click challenge (t=7). Writes cn_proxies.txt next to this script.
+"""Verify user-supplied SOCKS5 nodes and keep only ones that Xiaomi treats as
+mainland-China exits: the captcha config says reCAPTCHA is off AND an actual
+/captcha/v2/data request returns a GeeTest click challenge (t=7). Writes
+cn_proxies.txt next to this script.
 
-User-supplied nodes from custom_proxies.txt (or CUSTOM_PROXIES env) are checked first and
-always kept in the output, so a bad day for the free lists never leaves the relay with no proxy."""
+This project ships NO proxy sources and NO proxy nodes. The only candidates are
+nodes the user added themselves: custom_proxies.txt / CUSTOM_PROXIES env, the
+panel's subscription node cache, and nodes that survived the previous refresh.
+No public free-proxy list is ever fetched by this module.
+
+User-supplied custom nodes are checked first and always kept in the output, so a
+bad day for the user's nodes never leaves the relay with no proxy at all."""
 import base64
 import concurrent.futures as cf
 import json
@@ -15,7 +21,6 @@ import secrets
 import subprocess
 import time
 import urllib.parse
-import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 from cryptography.hazmat.primitives import padding as sympad
@@ -29,7 +34,7 @@ OUT = os.path.join(BASE, "cn_proxies.txt")
 LOCK = os.path.join(BASE, "cn_proxies.lock")
 LOCK_STALE_SEC = 900
 
-# 免费代理普遍响应很慢，6s 超时 + 高并发会把大量其实可用的节点误判为超时。
+# 代理普遍响应很慢，太短的超时 + 高并发会把其实可用的节点误判为超时。
 # 全部可通过环境变量覆盖，便于不同机器按带宽调。
 def _int_env(name, default, low, high):
     try:
@@ -39,12 +44,11 @@ def _int_env(name, default, low, high):
 
 
 CONFIG_TIMEOUT = _int_env("CONFIG_TIMEOUT_SEC", 15, 3, 60)   # /captcha/v2/config 超时
-SAMPLE_CONFIG_TIMEOUT = _int_env("SAMPLE_CONFIG_TIMEOUT_SEC", 10, 3, 60)  # 大列表抽样用更短的超时控总时长
 DATA_TIMEOUT = _int_env("DATA_TIMEOUT_SEC", 15, 3, 60)       # /captcha/v2/data 超时
-CN_WORKERS = _int_env("CN_CHECK_WORKERS", 16, 1, 128)
-SAMPLE_WORKERS = _int_env("SAMPLE_CHECK_WORKERS", 48, 1, 256)
+CN_WORKERS = _int_env("CN_CHECK_WORKERS", 16, 1, 128)       # 订阅节点 config 阶段并发
 DATA_WORKERS = _int_env("DATA_CHECK_WORKERS", 8, 1, 128)
 OLD_WORKERS = _int_env("OLD_CHECK_WORKERS", 16, 1, 128)
+# 单个大订阅可能含上千节点，限制每轮参与筛查的上限以控制整轮耗时。
 SAMPLE_SIZE = _int_env("SAMPLE_SIZE", 900, 0, 20000)
 
 # 用户自定义节点：文件每行一个 host:port，也支持 CUSTOM_PROXIES 环境变量（逗号/空白分隔）。
@@ -68,59 +72,8 @@ RSA_N = 0xaf17cd2e4b8043f0581f3933570b6e83ed1a6e661105508449c4b31b12483ac7f15737
 RSA_PUB = rsa.RSAPublicNumbers(65537, RSA_N).public_key()
 CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890!@#$%^&*()-=_+~`{}[]|:<>?/."
 
-CN_SOURCES = [
-    "https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc&protocols=socks5&country=CN",
-    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&country=CN&proxy_format=ipport&format=text",
-    "https://www.proxy-list.download/api/v1/get?type=socks5&country=CN",
-]
-
-SOURCES = [
-    "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt",
-    "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.txt",
-    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&proxy_format=ipport&format=text",
-    "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt",
-    "https://proxylist.geonode.com/api/proxy-list?limit=500&page=1&sort_by=lastChecked&sort_type=desc&protocols=socks5",
-    "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
-    "https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt",
-    "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt",
-    "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt",
-    "https://www.proxy-list.download/api/v1/get?type=socks5",
-]
-
-
 def log(*a):
     print(time.strftime("[%Y-%m-%d %H:%M:%S]"), *a, flush=True)
-
-
-def fetch(url):
-    try:
-        req = urllib.request.Request(url, headers={"user-agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            return r.read().decode("utf-8", "replace")
-    except Exception as exc:
-        log("source failed", url[:70], repr(exc)[:100])
-        return ""
-
-
-def parse(text):
-    ips = set()
-    if text.lstrip().startswith("{") or text.lstrip().startswith("["):
-        try:
-            data = json.loads(text)
-            items = data.get("data") if isinstance(data, dict) else data
-            for item in items or []:
-                ip, port = item.get("ip"), item.get("port")
-                if ip and port:
-                    ips.add("%s:%s" % (ip, port))
-            if ips:
-                return ips
-        except Exception:
-            pass
-    for m in re.finditer(r"(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})", text):
-        ip, port = m.group(1), int(m.group(2))
-        if all(0 <= int(x) <= 255 for x in ip.split(".")) and 0 < port < 65536:
-            ips.add("%s:%d" % (ip, port))
-    return ips
 
 
 def normalize_proxy(line):
@@ -286,20 +239,21 @@ def main():
             old = {l.strip() for l in open(OUT) if l.strip() and not l.startswith("#")}
         custom = load_custom_proxies()
         log("custom proxies:", len(custom), custom)
+        # 唯一候选来源：用户自己填的自定义节点、面板订阅拉取的节点、上轮存活节点。
+        # 项目不内置也不抓取任何公开免费代理列表。
         sub_nodes = load_subscription_nodes()
-        log("subscription nodes:", len(sub_nodes))
+        if SAMPLE_SIZE and len(sub_nodes) > SAMPLE_SIZE:
+            random.shuffle(sub_nodes)
+            sub_nodes = sub_nodes[:SAMPLE_SIZE]
+        elif not SAMPLE_SIZE:
+            sub_nodes = []
+        log("subscription nodes (cap %d):" % SAMPLE_SIZE, len(sub_nodes))
         cand_cn = set(sub_nodes)
-        for src in CN_SOURCES:
-            got = parse(fetch(src))
-            log("cn-source", src[:78], "->", len(got))
-            cand_cn |= got
         cand = set(old) | cand_cn | set(custom)
-        for src in SOURCES:
-            got = parse(fetch(src))
-            log("source", src[:78], "->", len(got))
-            cand |= got
         cand.discard("")
-        log("candidates:", len(cand), "cn-specific:", len(cand_cn))
+        if not cand:
+            log("no nodes configured; add your own in the panel (代理节点 / 代理订阅)")
+        log("candidates:", len(cand), "subscription:", len(cand_cn))
         verified = []
         # 自定义节点与上次存活节点优先做完整验证（config_ok + data_is_t7）。
         priority = list(dict.fromkeys(list(custom) + sorted(old)))
@@ -309,7 +263,7 @@ def main():
                     if px and px not in verified:
                         verified.append(px)
             log("priority alive (t=7 verified):", len(verified))
-        # 1) CN 专属候选（小列表，超时放宽、并发降低，避免把慢节点误判为超时）
+        # 订阅节点：先 config_ok 筛查（超时放宽、并发降低，避免把慢节点误判为超时）。
         cn_rest = sorted(cand_cn - set(verified) - set(custom) - old)
         passed = []
         if cn_rest:
@@ -317,23 +271,14 @@ def main():
                 for px, ok in zip(cn_rest, ex.map(config_ok, cn_rest)):
                     if ok:
                         passed.append(px)
-            log("cn-specific config-passed:", len(passed), "/", len(cn_rest))
-        # 2) 大列表抽样（用更短超时控制整轮刷新耗时）
-        rest = [p for p in (cand - set(verified) - cand_cn - set(custom) - old)]
-        random.shuffle(rest)
-        sample = rest[:SAMPLE_SIZE]
-        if sample:
-            with cf.ThreadPoolExecutor(max_workers=SAMPLE_WORKERS) as ex:
-                for px, ok in zip(sample, ex.map(lambda p: config_ok(p, SAMPLE_CONFIG_TIMEOUT), sample)):
-                    if ok:
-                        passed.append(px)
+            log("subscription config-passed:", len(passed), "/", len(cn_rest))
         log("testing t=7 data for", len(passed), "config-passed")
         with cf.ThreadPoolExecutor(max_workers=DATA_WORKERS) as ex:
             for px in ex.map(lambda p: p if data_is_t7(p) else None, passed):
                 if px and px not in verified:
                     verified.append(px)
         log("total good (t=7 verified):", len(verified), verified)
-        # 用户自定义节点即使本轮没通过验证也保底写入，避免免费源全挂时无代理可用。
+        # 用户自定义节点即使本轮没通过验证也保底写入，避免节点临时失效时无代理可用。
         good = compose_output(verified, custom)
         log("final proxy list:", len(good), good)
         if good:

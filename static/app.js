@@ -148,9 +148,9 @@ async function removeKernel(v) {
 }
 
 const PARAM_LABELS = {
-  configTimeoutSec:'config_ok 超时（秒）', sampleConfigTimeoutSec:'抽样超时（秒）', dataTimeoutSec:'data 筛查超时（秒）',
-  cnCheckWorkers:'CN 并发数', sampleCheckWorkers:'抽样并发数', dataCheckWorkers:'data 并发数',
-  oldCheckWorkers:'旧节点复查并发', sampleSize:'大列表抽样上限',
+  configTimeoutSec:'config 筛查超时（秒）', dataTimeoutSec:'data 筛查超时（秒）',
+  cnCheckWorkers:'订阅节点 config 并发数', dataCheckWorkers:'data 筛查并发数',
+  oldCheckWorkers:'自定义/存活节点复查并发', sampleSize:'订阅节点每轮筛查上限',
   logRetention:'求解日志保留条数',
   xiaomiK:'验证公共 k 值', customProxies:'自定义代理节点（每行 host:port）',
 };
@@ -178,7 +178,7 @@ async function loadParams(v) {
 
 // ---------- 代理节点 ----------
 let poolTimer = null;
-const SRC_NAME = {custom:'自定义', subscription:'订阅', free:'免费源'};
+const SRC_NAME = {custom:'自定义节点', subscription:'订阅', user:'用户节点'};
 function renderPool(p) {
   $('#pool-count').textContent = '共 ' + (p.count || 0) + ' 个';
   $('#pool-body').innerHTML = (p.items || []).length ? p.items.map(x =>

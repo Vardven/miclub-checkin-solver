@@ -314,7 +314,7 @@ def proxy_pool_state():
     for px in pool:
         items.append({
             "proxy": px,
-            "source": "custom" if px in custom else ("subscription" if px in subs else "free"),
+            "source": "custom" if px in custom else ("subscription" if px in subs else "user"),
             "deadUntil": int(dead.get(px, 0)) if dead.get(px, 0) > now else 0,
             "lastGood": px == last_good,
         })
