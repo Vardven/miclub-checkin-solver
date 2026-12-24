@@ -115,9 +115,9 @@ async function attempt(px) {
         try { recordVerify(await resp.text()); } catch {}
       }
     });
-    await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(25000, remain()) });
-    await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(20000, remain()) });
-    await page.waitForTimeout(700);
+    await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(40000, remain()) });
+    await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(45000, remain()) });
+    await page.waitForTimeout(3000);
     const info = await page.evaluate(() => {
       const wrap = document.querySelector('.geetest_item_wrap');
       const tip = document.querySelector('.geetest_tip_img');
