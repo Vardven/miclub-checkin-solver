@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="470" viewBox="0 0 1400 470">
+<marker id="a-sl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94A3B8"/></marker><marker id="a-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563EB"/></marker><marker id="a-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#D97706"/></marker>
+<rect x="0" y="0" width="1400" height="470" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="40" y="46" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="18" font-weight="700" fill="#0F172A" text-anchor="start">内核 3 槽位 · 热切换（切换不重启服务，在途请求保持原版本）</text>
+<rect x="60" y="160" width="340" height="150" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="84" y="196" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="600" fill="#64748B" text-anchor="start">previous · 上一版</text>
+<text x="84" y="236" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="24" font-weight="700" fill="#64748B" text-anchor="start">可回滚</text>
+<text x="84" y="268" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#475569" text-anchor="start">回滚时与当前版互换</text>
+<rect x="530" y="160" width="340" height="150" rx="16" fill="#EFF6FF" stroke="#2563EB" stroke-width="1.5"/>
+<text x="554" y="196" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="600" fill="#64748B" text-anchor="start">current · 当前激活</text>
+<text x="554" y="236" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="24" font-weight="700" fill="#1D4ED8" text-anchor="start">运行中</text>
+<text x="554" y="268" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#475569" text-anchor="start">下一个请求立刻用这个版本</text>
+<circle cx="828" cy="188" r="6" fill="#16A34A"/>
+<text x="814" y="193" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11" font-weight="600" fill="#16A34A" text-anchor="end">active</text>
+<rect x="1000" y="160" width="340" height="150" rx="16" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+<text x="1024" y="196" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="600" fill="#64748B" text-anchor="start">next · 下一版</text>
+<text x="1024" y="236" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="24" font-weight="700" fill="#B45309" text-anchor="start">可更新</text>
+<text x="1024" y="268" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#475569" text-anchor="start">新装版本先放这里，不自动启用</text>
+<path d="M 526 238 L 406 238" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-sl)"/>
+<text x="466" y="224" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="600" fill="#475569" text-anchor="middle">回滚上一版</text>
+<path d="M 996 238 L 876 238" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-blue)"/>
+<text x="936" y="224" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="600" fill="#2563EB" text-anchor="middle">更新下一版</text>
+<rect x="1000" y="62" width="340" height="46" rx="12" fill="#F8FAFC" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="1170" y="90" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="600" fill="#334155" text-anchor="middle">从 GitHub 分支安装新版本（main / test）</text>
+<path d="M 1170 112 L 1170 154" fill="none" stroke="#D97706" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-amber)"/>
+<text x="1182" y="138" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11" font-weight="400" fill="#B45309" text-anchor="start">安装不自动激活</text>
+<text x="60" y="360" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="400" fill="#334155" text-anchor="start">• 安装新版本 → 替换旧的 next；激活 next 时，旧 current 变成 previous。</text>
+<text x="60" y="390" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="400" fill="#334155" text-anchor="start">• 回滚上一版 → 与 current 互换，之后可以随时再更新或回滚。</text>
+<text x="60" y="420" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="400" fill="#334155" text-anchor="start">• 只保留 3 个版本目录，多余版本自动清理；同内容重复安装不会产生多余版本。</text>
+</svg>
