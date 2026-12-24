@@ -30,3 +30,6 @@ config/
 last_fail.png
 .DS_Store
 Thumbs.db
+
+# Android 出口 App 构建产物
+android-exit/build/
