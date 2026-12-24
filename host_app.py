@@ -205,7 +205,7 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0):
             left = max_total_sec - (time.time() - started)
             if left < 14:
                 break
-            timeout_sec = min(45, int(left))
+            timeout_sec = min(70, int(left))
             rounds += 1
             log("xiaomi-token kernel=%s proxy=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
             try:
