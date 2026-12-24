@@ -95,8 +95,9 @@ public class TunnelService extends Service {
             } catch (Throwable ignored) {
             }
         }
-        if (!active) {
-            active = true;
+        active = true;
+        // 每次 start 都确保隧道循环线程在跑（正常点「开启」、被系统冻结解冻后再点、或线程异常退出后都能自愈）
+        if (worker == null || !worker.isAlive()) {
             stopRequested = false;
             worker = new Thread(new Runnable() {
                 @Override
