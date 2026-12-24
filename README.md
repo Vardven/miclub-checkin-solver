@@ -268,6 +268,15 @@ socks5://5.6.7.8:2000
 - `models/`：ClickPy 的 ONNX 模型（`yolov11n_captcha.onnx`、`siamese.onnx`）
 - `logs/`：服务日志、代理刷新日志、结构化求解记录 `runs.jsonl`（面板「打码日志」页可筛选 / 实时跟随 / 下载 / 清空）
 
+### 手机出口 App（可选：用闲置手机做大陆出口）
+
+不想买/租大陆服务器时，可以用一台闲置的大陆 Android 手机（arm64）当出口：项目自带源码的 **「签到出口」App**（`android-exit/`，自包含 OpenSSH + microsocks，无需 Termux）在手机里跑本地 SOCKS5 并建立 SSH 反向隧道，把手机网络暴露为服务器上的 `127.0.0.1:10808`。之后在 `custom_proxies.txt` 里只写 `127.0.0.1:10808` 并刷新代理池即可。
+
+- 手机打开 App 点「开启出口」，通知栏会出现常驻通知（含「关闭」按钮）；状态变绿即已开启。
+- 构建时注入自己的服务器地址与专用 ed25519 私钥（仓库**不含**任何真实地址/私钥/已签名 APK），详见 [`android-exit/README.md`](android-exit/README.md)。
+- 服务器上确认隧道：`ss -lntp | grep 10808`；手机切后台/锁屏后仍保持，手机重启或被强停后需重新打开 App 点一次开启。
+- 手机不要开全局 VPN/代理类 App，否则出口 IP 会被改成境外，拿不到 `t=7`。
+
 ## 安全提示
 
 - `SOLVER_TOKEN` 是唯一鉴权凭据，请用 32 字节以上随机串；不要提交 `.env`、不要发到公开场合。
@@ -293,6 +302,7 @@ miclub-checkin-solver/
 ├── run_checkin.mjs          # 无头 Chromium 走小米验证页并换 token（内核文件）
 ├── refresh_proxies.py       # 收集并验证中国大陆 SOCKS5 代理（内核文件）
 ├── static/                  # 管理面板前端
+├── android-exit/            # 「签到出口」Android App 源码与构建脚本（自带 ssh+microsocks，可选大陆出口）
 ├── install.sh               # 一键安装脚本（版本化安装，Ubuntu 24.04）
 ├── Dockerfile
 └── docker-compose.yml
@@ -330,6 +340,8 @@ miclub-checkin-solver/
 | [cryptography](https://github.com/pyca/cryptography) | >=41 | Apache-2.0 / BSD | 仅 `refresh_proxies.py` 用于构造小米 data 请求做节点验证 |
 
 本项目不随附任何第三方代理列表、订阅地址或节点数据，相关许可与可用性由添加节点的用户自行负责。
+
+`android-exit/` 的 Android App 里 `app/lib/arm64-v8a/` 随附的预编译二进制取自 Termux 官方仓库对应包（OpenSSH 10.6p2、OpenSSL、MIT Kerberos、ldns、microsocks 1.0.5 与 Termux 基础库），按各自上游许可证分发（OpenSSH BSD-style、OpenSSL Apache-2.0、krb5 MIT、ldns BSD-3-Clause、microsocks MIT）；清单与用途见 [`android-exit/README.md`](android-exit/README.md)。
 
 ### bili_ticket_gt_python 作者的额外声明（摘自其 README，请一并遵守）
 

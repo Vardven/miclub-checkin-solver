@@ -1,0 +1,117 @@
+# 签到出口（Android）
+
+把一台闲置的大陆 Android 手机（arm64）变成自己的中国大陆 SOCKS5 出口：手机内跑无认证 SOCKS5，再通过 SSH 反向隧道把手机端口映射到服务器的 `127.0.0.1:10808`，给 `miclub-checkin-solver` 当作代理节点（`custom_proxies.txt` 里写 `127.0.0.1:10808`）。这样中继服务器不必在中国大陆也能拿到 `t=7` 极验点选。
+
+```
+调用方 → 本仓库 solver (任意地区)
+            │ 选到代理 127.0.0.1:10808
+            ▼
+       sshd 127.0.0.1:10808 ←── SSH 反向隧道 ── 手机「签到出口」App
+                                                   ├─ ssh（内置 OpenSSH，自动重连 22/8443）
+                                                   └─ microsocks 127.0.0.1:1080 → 手机网络（大陆出口）
+```
+
+## 特性
+
+- **单 App 自包含**：APK 内置 OpenSSH、microsocks 与依赖库，不需要 Termux / 其他插件。
+- 界面只有一个开关：状态 +「开启出口 / 关闭出口」，轮询 `127.0.0.1:1080` 显示运行状态。
+- 前台服务（`specialUse`）+ `WakeLock` + `START_STICKY`：切到后台、锁屏继续运行；通知栏常驻并带「关闭」快捷按钮。
+- 网络断开/切换后自动重连：SSH 依次尝试 `22`、`8443` 端口，`ServerAliveInterval=10 × 3`、`ExitOnForwardFailure=yes`。
+- 隧道只监听服务器 `127.0.0.1:10808`（`GatewayPorts no`），不对公网暴露。
+
+## 前置条件
+
+- Android 7.0+、`arm64-v8a` 的真机（本项目未做模拟器与 x86 适配）。
+- 服务器（跑 solver 的机器）可用 SSH 登录，账号默认 `root`（可用 `EXIT_USER` 改），`sshd` 允许 `AllowTcpForwarding yes`（默认开启）、`GatewayPorts no`。
+- 服务器防火墙/安全组放行 `22`，或者额外开 `8443`（App 会自动回退）。
+- 一对专用 ed25519 密钥（**私钥绝不提交到仓库**），公钥写进服务器的 `~/.ssh/authorized_keys`。
+
+```bash
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/exit_ed25519 -C phone-exit
+ssh-copy-id -i ~/.ssh/exit_ed25519.pub root@<SERVER_IP>
+```
+
+## 构建
+
+构建无需 Gradle / Android Studio，只需 JDK 17、Android build-tools 34 与 API 34 的 `android.jar`（或用 Android SDK），以及 `python3`。
+
+```bash
+export JAVA_HOME=/path/to/jdk17
+export ANDROID_HOME=/path/to/android-sdk        # 或分别设置 ANDROID_BUILD_TOOLS / ANDROID_JAR
+
+EXIT_HOST=<SERVER_IP> \
+EXIT_USER=root \
+EXIT_KEY_FILE=$HOME/.ssh/exit_ed25519 \
+bash android-exit/build_app.sh
+
+# 产物：android-exit/build/exit.apk
+adb install -r android-exit/build/exit.apk       # 系统拦截时：push 到 /data/local/tmp 后 pm install -r -g
+```
+
+- `EXIT_HOST` 与私钥是在**构建时**写入 APK 的（`BuildCfg.java` 生成在工作目录、密钥复制到临时 assets），仓库里不含任何真实服务器地址或私钥。
+- 首次构建会在 `android-exit/build/exit.jks` 生成自签名密钥（口令在脚本里，仅本地调试用）；**后续升级要保留这个 keystore**（同一签名才能覆盖安装）；想彻底隔离请换自己的 keystore 并改脚本。
+- manifest 里 `android:extractNativeLibs="true"` 是必须的：`ssh`/`microsocks` 以 `lib*.so` 形式打进 APK，安装时释放到 native 库目录并直接执行。
+
+### 目录
+
+```
+android-exit/
+├── build_app.sh                 # 构建脚本（本文件所述用法）
+└── app/
+    ├── AndroidManifest.xml
+    ├── res/drawable/            # 应用图标与通知小图标
+    ├── res/values/strings.xml
+    ├── src/com/midaily/exit/
+    │   ├── MainActivity.java    # 界面：状态卡 + 开启/关闭按钮
+    │   └── TunnelService.java   # 前台服务：microsocks + ssh 反向隧道循环
+    └── lib/arm64-v8a/           # 预编译二进制（见「第三方组件与许可证」）
+```
+
+## 使用
+
+1. 打开「签到出口」，点 **开启出口** → 状态变绿「运行中」，通知栏出现「签到出口运行中」常驻通知。
+2. 在服务器确认隧道已建立：`ss -lntp | grep 10808` 应看到 `127.0.0.1:10808`。
+3. 把节点加进 solver：`custom_proxies.txt` 写入 `127.0.0.1:10808`（或面板「代理节点」里添加），再在面板点「立即刷新代理池」；之后中继即经这台手机的大陆网络访问小米。
+4. 不用时点 **关闭出口**（或通知里的「关闭」），进程与隧道立即停止。
+
+### 保持在线
+
+- App 使用前台服务 + 部分 WakeLock，切后台/锁屏不会断；建议在系统设置里允许它**自启动**、电池策略设为**不限制**（MIUI / HyperOS / ColorOS 等默认会限制后台）。
+- 手机重启、App 被强行停止后不会自动恢复，需要重新打开 App 点一次「开启出口」。
+- 手机所在网络若对 SSH 握手不友好（个别随身 WiFi），隧道会每 ~15 秒在 22/8443 之间重试；换网络（WiFi ↔ 流量）会自动重连，无需手动操作。
+
+### 常见问题
+
+- **状态一直是「未开启」/开启超时**：看通知栏是否有常驻通知；确认没被系统清理后台；重新点一次开启。
+- **App 显示运行中但服务器 10808 没监听**：手机网络连不上服务器 22/8443；检查服务器防火墙/安全组，或换一个网络再试。
+- **服务器连 10808 但拿不到 `t=7`**：确认手机网络本身是大陆出口（关闭手机上的 VPN / 代理类 App，它们可能劫持流量）；服务器 `custom_proxies.txt` 只保留 `127.0.0.1:10808` 并刷新代理池。
+
+## 权限说明
+
+| 权限 | 用途 |
+|---|---|
+| `INTERNET` | SSH 隧道与本地端口检测 |
+| `WAKE_LOCK` | 保持 CPU 唤醒，锁屏时隧道不断 |
+| `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` | 常驻前台服务（Android 14+ 要求声明类型） |
+| `POST_NOTIFICATIONS` | 显示常驻运行通知（Android 13+） |
+
+## 第三方组件与许可证
+
+本目录代码随仓库整体以 **AGPL-3.0** 发布。`app/lib/arm64-v8a/` 中的预编译二进制取自 Termux 官方仓库对应版本包（`openssh`、`openssl`、`krb5`、`ldns`、`microsocks` 及 Termux 基础库），文件名按 soname 需要做了重命名（运行时在 App 私有目录建符号链接还原）：
+
+| 组件 | 版本 | 许可证 | 说明 |
+|---|---|---|---|
+| [OpenSSH](https://www.openssh.com/)（`libssh.so`） | 10.6p2 | BSD-style | `ssh -N -R` 反向隧道客户端 |
+| [OpenSSL](https://www.openssl.org/)（`libcrypto_4.so`、`libssl_4.so`） | 3.x | Apache-2.0 | SSH 加密库 |
+| [MIT Kerberos](https://www.mit.edu/~kerberos/)（`libkrb5*`、`libk5crypto*`、`libgssapi_krb5_2.so`、`libcom_err_3.so`） | 1.21 | MIT | OpenSSH 依赖 |
+| [ldns](https://nlnetlabs.nl/projects/ldns/about/)（`libldns.so`） | 1.8.x | BSD-3-Clause | OpenSSH 依赖 |
+| [microsocks](https://github.com/rofl0r/microsocks) | 1.0.5 | MIT | 手机端无认证 SOCKS5 服务 |
+| Termux 基础库（`libandroid-support.so`、`libandroid-glob.so`、`libresolv_wrapper.so`） | 取自 Termux | 见 termux-packages 包定义 | 运行依赖（`libz_1.so` 为 zlib，zlib 许可证） |
+
+仅作个人自用；重新分发这些二进制时请保留各自上游的许可证与声明。
+
+## 安全提示
+
+- 私钥只放在本机与 APK 内（构建注入），**不要提交 `android-exit/build/`、私钥或真实服务器 IP 到仓库**（`.gitignore` 已忽略构建目录）。
+- 建议给这台手机用一把专用密钥，方便随时从服务器 `authorized_keys` 撤销。
+- 本 App 只把出口暴露到服务器的 `127.0.0.1:10808`（`GatewayPorts no`），不会对公网开放；也不要在手机开启 VPN/代理类 App，以免出口 IP 被改成境外。
