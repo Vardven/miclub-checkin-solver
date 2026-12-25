@@ -134,6 +134,24 @@ def main():
         code, body = call(port, "DELETE", "/v1/egress/phone-test")
         check("注销出口", code == 200 and body["data"]["removed"] is True, (code, body))
 
+        # 8b) 出口去重：文件节点与登记节点指向同一 endpoint 时只算一条
+        import shutil
+        from gateway.egress import EgressPool
+        td = os.path.join(BASE_DIR, ".tmp_egress_%d" % os.getpid())
+        os.makedirs(td, exist_ok=True)
+        try:
+            pf = os.path.join(td, "proxies.txt")
+            rf = os.path.join(td, "egress.json")
+            with open(pf, "w", encoding="utf-8") as fh:
+                fh.write("127.0.0.1:10808\n")
+            pool = EgressPool(pf, rf)
+            pool.register("auto:127.0.0.1:10808", "127.0.0.1:10808", kind="phone", ttl_sec=0)
+            ns = pool.nodes()
+            check("同 endpoint 只算一条", len(ns) == 1 and ns[0]["kind"] == "phone", ns)
+            check("stats.total == 1", pool.stats()["total"] == 1, pool.stats())
+        finally:
+            shutil.rmtree(td, ignore_errors=True)
+
         # 9) 404
         code, body = call(port, "GET", "/v1/nope")
         check("未知路径 404", code == 404 and body["error"]["code"] == "E_NOT_FOUND", (code, body))

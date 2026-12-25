@@ -140,25 +140,38 @@ class EgressPool:
         return list(dict.fromkeys(lines))
 
     # ---- 对外 ----
-    def nodes(self):
-        now = time.time()
-        out = []
-        for ep in self._file_endpoints():
-            out.append({"name": ep, "endpoint": ep, "kind": "proxy", "source": "file",
-                        "alive": True, "dead": False})
+    def _registered(self, now=None):
+        """未过期的登记节点，按 endpoint 建索引（同一 endpoint 只保留一条）。"""
+        now = time.time() if now is None else now
+        out = {}
         with self._lock:
             for item in self._registry.values():
                 if item["expiresAt"] and item["expiresAt"] < now:
                     continue
-                out.append({
-                    "name": item["name"], "endpoint": item["endpoint"], "kind": item["kind"],
-                    "source": "register", "alive": True,
-                    "dead": item["deadUntil"] > now,
-                    "expiresAt": int(item["expiresAt"] * 1000) if item["expiresAt"] else None,
-                    "lastOkAt": int(item["lastOkAt"] * 1000) if item["lastOkAt"] else None,
-                    "lastProbeAt": int(item["lastProbeAt"] * 1000) if item["lastProbeAt"] else None,
-                    "error": item.get("error") or "",
-                })
+                out.setdefault(item["endpoint"], item)
+        return out
+
+    def nodes(self):
+        now = time.time()
+        out = []
+        registered = self._registered(now)
+        for ep in self._file_endpoints():
+            # 同一物理出口（例如 custom_proxies.txt 里的 127.0.0.1:10808 与手机隧道
+            # 自动登记的 auto:127.0.0.1:10808）只算一条，以登记节点为准。
+            if ep in registered:
+                continue
+            out.append({"name": ep, "endpoint": ep, "kind": "proxy", "source": "file",
+                        "alive": True, "dead": False})
+        for item in registered.values():
+            out.append({
+                "name": item["name"], "endpoint": item["endpoint"], "kind": item["kind"],
+                "source": "register", "alive": True,
+                "dead": item["deadUntil"] > now,
+                "expiresAt": int(item["expiresAt"] * 1000) if item["expiresAt"] else None,
+                "lastOkAt": int(item["lastOkAt"] * 1000) if item["lastOkAt"] else None,
+                "lastProbeAt": int(item["lastProbeAt"] * 1000) if item["lastProbeAt"] else None,
+                "error": item.get("error") or "",
+            })
         return out
 
     def endpoints(self):
@@ -275,7 +288,10 @@ class EgressPool:
                     continue
                 targets.append((item["name"], item["endpoint"], True))
         if not name:
+            reg_eps = set(self._registered(now))
             for ep in self._file_endpoints()[:8]:
+                if ep in reg_eps:
+                    continue  # 与登记节点同一出口，不重复探
                 targets.append((ep, ep, False))
         results = []
         for nm, ep, registered in targets:
