@@ -69,6 +69,38 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/i
 
 </details>
 
+## 管理面板（已并入 xiaomi-community-auto）
+
+本仓库**不再自带前端页面**（`static/` 已删除）。所有管理动作都在
+`xiaomi-community-auto` 面板的「求解服务」页里：看状态、登记/探活出口、拉取与激活内核、
+刷新代理、改订阅、试跑换 token。
+
+auto 服务端通过 `/api/solver/admin/*` 转发到本服务的 `/api/*`，`SOLVER_TOKEN` 只存在于
+auto 的服务端，浏览器拿不到。本服务的 `/api/*` 仍然保留，脚本可以直接调。
+
+## /v1 协议（auto 面板用的就是它）
+
+统一信封：`{"ok":true,"data":{...}}` / `{"ok":false,"error":{"code","message","detail"}}`，
+认证头 `X-Auth-Token: <SOLVER_TOKEN>`。
+
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/v1/health` | 内核 / 出口 / 作业队列概况 |
+| GET | `/v1/egress` | 出口列表 |
+| POST | `/v1/egress/register` | 登记出口 `{name,endpoint,kind,ttlSec}` |
+| POST | `/v1/egress/probe` | 探活（全部或 `{name}`） |
+| DELETE | `/v1/egress/{name}` | 注销出口 |
+| POST | `/v1/jobs` | 提交作业 `{type,params}`（可带 `Idempotency-Key`） |
+| GET | `/v1/jobs/{id}` | 查作业状态 |
+| DELETE | `/v1/jobs/{id}` | 取消作业 |
+
+作业类型：`xiaomi.checkin-token`、`egress.probe`、`egress.refresh`。
+错误码：`E_NO_EGRESS` / `E_EGRESS_FAIL` / `E_KERNEL` / `E_CAPTCHA_TYPE` / `E_TIMEOUT` / `E_AUTH`。
+
+**手机出口自动发现**：手机出口 App 的 SSH 反向隧道落在 `127.0.0.1:10808` 时，
+求解端每 60 秒自动探活并登记成 `auto:127.0.0.1:10808`，手机端不需要改任何代码、
+也不用把令牌打进 APK。端口不同就设环境变量 `PHONE_EGRESS=127.0.0.1:10808,...`。
+
 ## 管理面板
 
 安装结束会输出面板地址，例如 `http://<SERVER_IP>:8880/`；用安装时输出的 `SOLVER_TOKEN` 登录（令牌换成 HttpOnly 签名 cookie，页面不回显明文）。
@@ -334,14 +366,14 @@ miclub-checkin-solver/
 ├── .gitignore
 ├── requirements.txt         # Python 依赖
 ├── package.json / package-lock.json
-├── host_app.py              # 面板 + API 网关（常驻：鉴权/日志/代理池/版本注册/订阅/设置）
+├── host_app.py              # 薄启动器（import gateway.server 后起线程）
+├── gateway/                 # 网关：/v1/* 协议 + /api/* 管理接口 + 作业队列 + 出口池
 ├── kernels.py               # 内核注册表、3 版本槽位、按版本参数、全局设置、子进程环境
 ├── subscriptions.py         # 代理订阅拉取/解析/缓存/周期任务（SSRF 防护）
 ├── kernel_solve.py          # /solve 的一次性内核（复制到各版本目录）
 ├── key.py                   # 调 ClickPy 算图标点击坐标（内核文件）
 ├── run_checkin.mjs          # 无头 Chromium 走验证页并换 token（内核文件）
 ├── refresh_proxies.py       # 收集并验证大陆 SOCKS5 代理（内核文件）
-├── static/                  # 管理面板前端
 ├── docs/images/             # README 示意图（SVG）与面板截图
 ├── android-exit/            # 可选：手机出口 App 源码、预编译库与构建脚本（自带 ssh + microsocks）
 ├── install.sh               # 一键安装脚本（版本化安装，Ubuntu 24.04）
