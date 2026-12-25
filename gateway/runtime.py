@@ -38,7 +38,9 @@ STARTED = time.time()
 LOCK = threading.Lock()
 REFRESHING = False
 REFRESH_GUARD = threading.Lock()
-DEAD_TTL_SEC = 900
+# 出口标死后的冷却时间。手机隧道只有一条，标死 900s 等于整点任务 15 分钟全废，
+# 改成 120s：真断线也能很快恢复，瞬时抖动由内核的 transient 判定兜住。
+DEAD_TTL_SEC = 120
 
 POOL = EgressPool(PROXY_FILE, REGISTRY_FILE, dead_ttl=DEAD_TTL_SEC)
 
@@ -191,25 +193,36 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
         raise protocol.ApiError("E_NO_EGRESS", "出口池为空：请添加代理节点，或让手机出口 App 上线后再试")
     node_script = kernels.script(kern["version"], "run_checkin.mjs")
     tried = []
-    dead = set()
+    dead = set()          # 本轮作业里被标死的出口（降级到最后再试）
+    non_cn = set()        # 非大陆出口：小米只给 t=4，本轮直接排除
     rounds = 0
     last_error = "all proxies failed"
+    # 一轮完整求解（取 challenge + 浏览器 + 点选 + verify）在手机出口上约 35~45s，
+    # 预算低于 25s 开一轮必然超时，只会白烧时间并误判出口，所以不够就不开新轮。
+    MIN_ROUND_SEC = 25
     for round_no in range(1, 7):
         if cancel_event is not None and cancel_event.is_set():
             raise protocol.ApiError("E_CANCELLED", "作业已取消", {"tried": tried[-6:]})
-        if time.time() - started > max_total_sec - 14:
+        if time.time() - started > max_total_sec - MIN_ROUND_SEC:
             break
-        alive = [px for px in proxies[:8] if px not in dead]
+        candidates = [px for px in proxies[:8] if px not in non_cn]
+        alive = [px for px in candidates if px not in dead]
+        if not alive and candidates:
+            # 出口全被标死（通常只有手机一条）：别直接放弃，降级再试一轮，
+            # 手机上「慢/点选没过」很常见，真正断线的判定交给 DEAD_TTL_SEC=120s。
+            log("all egress marked dead, retry degraded: %s" % ",".join(candidates))
+            dead.clear()
+            alive = candidates
         if not alive:
             break
         for px in alive:
             if cancel_event is not None and cancel_event.is_set():
                 raise protocol.ApiError("E_CANCELLED", "作业已取消", {"tried": tried[-6:]})
             left = max_total_sec - (time.time() - started)
-            if left < 14:
+            if left < MIN_ROUND_SEC:
                 break
             lock = egress_lock(px)
-            if not lock.acquire(timeout=max(0.0, left - 14)):
+            if not lock.acquire(timeout=max(0.0, left - MIN_ROUND_SEC)):
                 # 这条出口正被别的作业用着：跳过它，别把手机隧道挤爆
                 tried.append({"egress": px, "error": "出口正被其它作业占用"})
                 log("xiaomi-token skip egress=%s (busy)" % px)
@@ -218,7 +231,7 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
                 # 给子进程留 6 秒收尾，整体不越过 max_total_sec
                 left = max_total_sec - (time.time() - started)
                 timeout_sec = min(70, int(left) - 6)
-                if timeout_sec < 14:
+                if timeout_sec < MIN_ROUND_SEC:
                     break
                 rounds += 1
                 log("xiaomi-token kernel=%s egress=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
@@ -229,9 +242,10 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
                     lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
                     res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
                 except subprocess.TimeoutExpired:
-                    res = {"success": False, "error": "node timeout", "proxyDead": True}
+                    # 内核超时只说明手机网络慢，不代表出口死了
+                    res = {"success": False, "error": "node timeout", "transient": True}
                 except Exception as exc:  # noqa: BLE001
-                    res = {"success": False, "error": repr(exc)[:200], "proxyDead": True}
+                    res = {"success": False, "error": repr(exc)[:200], "transient": True}
             finally:
                 lock.release()
             tried.append({"egress": px, "error": str(res.get("error", ""))[:120], "ms": res.get("elapsedMs")})
@@ -245,12 +259,14 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
                 return out
             last_error = str(res.get("error") or "all proxies failed")
             if res.get("nonCn"):
+                non_cn.add(px)
                 dead.add(px)
                 mark_proxy_result(px, dead=True)
                 last_error = "出口非大陆 IP，小米只给 reCAPTCHA（t=4），换出口"
             elif res.get("proxyDead"):
                 dead.add(px)
                 mark_proxy_result(px, dead=True)
+                last_error = "%s（出口 %s 已标死 %ds）" % (last_error, px, DEAD_TTL_SEC)
     trigger_refresh()
     kernels.record_run({"api": "checkin-token", "version": kern["version"], "success": False,
                         "ms": int((time.time() - started) * 1000), "attempts": rounds,

@@ -25,8 +25,8 @@ TOKEN = runtime.TOKEN
 LOG_TYPES = runtime.LOG_TYPES
 JOB_TYPES = ("xiaomi.checkin-token", "egress.probe", "egress.refresh")
 TIMEOUT_MIN_MS = 20000
-TIMEOUT_MAX_MS = 100000
-TIMEOUT_DEFAULT_MS = 80000
+TIMEOUT_MAX_MS = 120000
+TIMEOUT_DEFAULT_MS = 100000
 # GET /v1/jobs/{id}?wait=N 的上限：一次请求最多挂 25 秒等作业终态。
 # 挂太久会被 Cloudflare / 反代 30 秒超时掐断，25 秒留足余量。
 MAX_JOB_WAIT_SEC = 25.0
