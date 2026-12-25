@@ -418,4 +418,10 @@ miclub-checkin-solver/
 
 ---
 
+## ⭐ Star 趋势
+
+[![Star History Chart](https://api.star-history.com/svg?repos=Vardven/miclub-checkin-solver&type=Date&v=2)](https://star-history.com/#Vardven/miclub-checkin-solver&Date)
+
+---
+
 以 **AGPL-3.0** 发布 · 源码：[github.com/Vardven/miclub-checkin-solver](https://github.com/Vardven/miclub-checkin-solver)
