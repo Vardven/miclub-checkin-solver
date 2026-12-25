@@ -42,6 +42,21 @@ DEAD_TTL_SEC = 900
 
 POOL = EgressPool(PROXY_FILE, REGISTRY_FILE, dead_ttl=DEAD_TTL_SEC)
 
+# 每条出口一把锁：同一个手机隧道同时只跑一个求解内核。
+# SOLVER_MAX_WORKERS=1 时用不到（作业本来就排队），但把并发调到 2+ 时这层能兜住
+# 「两个作业抢同一个出口」——这是 2026-12-26 凌晨连续失败的直接原因。
+EGRESS_LOCKS = {}
+EGRESS_LOCKS_GUARD = threading.Lock()
+
+
+def egress_lock(px):
+    with EGRESS_LOCKS_GUARD:
+        lock = EGRESS_LOCKS.get(px)
+        if lock is None:
+            lock = threading.Lock()
+            EGRESS_LOCKS[px] = lock
+        return lock
+
 
 def read_token():
     tok = os.environ.get("SOLVER_TOKEN", "").strip()
@@ -193,19 +208,32 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
             left = max_total_sec - (time.time() - started)
             if left < 14:
                 break
-            timeout_sec = min(70, int(left))
-            rounds += 1
-            log("xiaomi-token kernel=%s egress=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
+            lock = egress_lock(px)
+            if not lock.acquire(timeout=max(0.0, left - 14)):
+                # 这条出口正被别的作业用着：跳过它，别把手机隧道挤爆
+                tried.append({"egress": px, "error": "出口正被其它作业占用"})
+                log("xiaomi-token skip egress=%s (busy)" % px)
+                continue
             try:
-                p = subprocess.run([NODE, node_script, px, k, locale, str(timeout_sec * 1000)],
-                                   cwd=kern["dir"], env=kern["env"],
-                                   capture_output=True, text=True, timeout=timeout_sec + 8)
-                lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
-                res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
-            except subprocess.TimeoutExpired:
-                res = {"success": False, "error": "node timeout", "proxyDead": True}
-            except Exception as exc:  # noqa: BLE001
-                res = {"success": False, "error": repr(exc)[:200], "proxyDead": True}
+                # 给子进程留 6 秒收尾，整体不越过 max_total_sec
+                left = max_total_sec - (time.time() - started)
+                timeout_sec = min(70, int(left) - 6)
+                if timeout_sec < 14:
+                    break
+                rounds += 1
+                log("xiaomi-token kernel=%s egress=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
+                try:
+                    p = subprocess.run([NODE, node_script, px, k, locale, str(timeout_sec * 1000)],
+                                       cwd=kern["dir"], env=kern["env"],
+                                       capture_output=True, text=True, timeout=timeout_sec + 6)
+                    lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
+                    res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
+                except subprocess.TimeoutExpired:
+                    res = {"success": False, "error": "node timeout", "proxyDead": True}
+                except Exception as exc:  # noqa: BLE001
+                    res = {"success": False, "error": repr(exc)[:200], "proxyDead": True}
+            finally:
+                lock.release()
             tried.append({"egress": px, "error": str(res.get("error", ""))[:120], "ms": res.get("elapsedMs")})
             log("xiaomi-token result egress=%s success=%s err=%s ms=%s" % (px, res.get("success"), str(res.get("error", ""))[:120], res.get("elapsedMs")))
             if res.get("success") and res.get("token"):
