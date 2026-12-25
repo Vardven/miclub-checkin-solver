@@ -10,19 +10,19 @@
 
 ## 核心特性
 
-- 🧩 **面板 / 内核分离**：`host_app.py` 常驻（网关 + 管理面板 + 日志 + 订阅），求解代码按版本放在 `kernels/<版本>/` 里以子进程调用；**切换内核不用重启服务**。
+- 🧩 **网关 / 内核分离**：`gateway/` 常驻（`/v1` 协议 + 出口池 + 作业队列 + 管理接口），求解代码按版本放在 `kernels/<版本>/` 里以子进程调用；**切换内核不用重启服务**。
 - 🔄 **3 个版本槽位**：`上一版（可回滚）/ 当前（激活）/ 下一版（可更新）`；装新版本不自动启用，随时可更新或回滚，多余版本自动清理。
-- 🖥️ **自带 Web 管理面板**：概览、内核版本、代理节点、代理订阅、打码日志、设置、关于 7 个页面。
+- 🖥️ **不自带前端**：管理界面在 [xiaomi-community-auto](https://github.com/Vardven/xiaomi-community-auto) 面板的「求解服务」页（概览、出口登记/探活、试跑、求解端运维：内核 / 代理池 / 订阅），经 `/api/solver/admin/*` 转发；`/api/*` 管理接口仍保留给脚本直调。
 - 🌏 **只用你自己的大陆出口**：不内置任何代理来源、订阅或节点；出口来自 `custom_proxies.txt`、你的代理订阅，或仓库自带的[手机出口 App](#手机出口-app可选)（一台闲置 Android 手机就能当大陆出口）。
 - 🎯 **两阶段识别**：无头 Chromium 走真实验证页 + [bili_ticket_gt_python](https://github.com/Amorter/biliTicker_gt) 点选识别；`/solve` 可单独返回识别出的点击坐标。
-- 🪶 **一行安装**：Ubuntu 24.04 上自动装依赖、初始化、systemd 开机自启，并输出面板地址与令牌。
+- 🪶 **一行安装**：Ubuntu 24.04 上自动装依赖、初始化、systemd 开机自启，并输出访问令牌与 `/v1` 地址。
 
 ## 一览：它是怎么工作的
 
 ![一次求解流程](docs/images/flow.svg)
 
 - 目标站点按**出口 IP** 决定验证类型：**中国大陆出口**才会拿到 `t=7`（极验点选）；境外出口（如 Cloudflare Worker）拿到的是 `t=4`（reCAPTCHA Enterprise）。所以必须经大陆出口申请挑战并完成验证。
-- 本项目**不内置任何代理来源或代理节点**：没有添加任何节点时求解必然失败，请先到面板「代理节点 / 代理订阅」添加自己的节点。
+- 本项目**不内置任何代理来源或代理节点**：没有添加任何节点时求解必然失败，请先在 auto 面板「求解端运维」的「代理池 / 订阅」里添加自己的节点（或直接写 `custom_proxies.txt`）。
 - 网关对每个请求按 `config/active_kernel.json` 解析激活版本，再以子进程执行内核；重试、降权、日志都在网关层完成。
 
 <details>
@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/
 wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/install.sh | bash
 ```
 
-不是 root 账号就在前面加 `sudo`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 安装一个内核版本 → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出**面板地址**、`SOLVER_TOKEN` 以及 Worker 侧要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
+不是 root 账号就在前面加 `sudo`。脚本会依次完成：安装系统依赖（Python 3.12、Node 20 等）→ 下载程序到 `/opt/miclub-checkin-solver` → 安装一个内核版本 → 创建 venv 并安装 Python / Node 依赖与 Playwright Chromium → 写入 `.env` → 配置 systemd 开机自启并启动 → 输出 `SOLVER_TOKEN` 与 `/v1` 地址，以及 Worker 侧要填的 `CAPTCHA_PROVIDER` / `CAPTCHA_API_BASE` / `CAPTCHA_API_KEY`。
 
 <details>
 <summary><b>安装询问项 / 非交互环境变量（点开）</b></summary>
@@ -69,37 +69,45 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/i
 
 </details>
 
-## 管理面板
+## 管理入口（在 xiaomi-community-auto 面板里）
 
-安装结束会输出面板地址，例如 `http://<SERVER_IP>:8880/`；用安装时输出的 `SOLVER_TOKEN` 登录（令牌换成 HttpOnly 签名 cookie，页面不回显明文）。
+本仓库**不再自带前端页面**（`static/` 已删除）。所有管理动作都在
+`xiaomi-community-auto` 面板的「求解服务」页里：看状态、登记/探活出口、拉取与激活内核、
+刷新代理、改订阅、试跑换 token。
 
-![面板 - 概览](docs/images/panel-overview.png)
+auto 服务端通过 `/api/solver/admin/*` 转发到本服务的 `/api/*`，`SOLVER_TOKEN` 只存在于
+auto 的服务端，浏览器拿不到。本服务的 `/api/*` 仍然保留，脚本可以直接调。
 
-- **概览**：今日求解次数 / 成功率 / 平均耗时、当前内核、代理池摘要、最近求解记录。
-- **内核版本**：3 个版本槽位、启用 / 回滚 / 更新、从 GitHub 分支安装新版本、按版本专属参数。
-- **代理节点**：自定义节点增删改、代理池状态表（来源 / 最近成功 / 临时降权）、立即刷新。
-- **代理订阅**：订阅 URL 增删改、拉取间隔、上次拉取时间 / 节点数 / 失败原因、手动拉取、节点预览。
-- **打码日志**：求解记录 / 服务日志 / 代理日志，关键字与结果筛选、实时跟随（SSE）、下载、清空。
-- **设置**：访问安全（对外开放 / 仅本机 / IP 白名单）、当前内核参数。
-- **关于**：版本、许可证与源码链接。
+## /v1 协议（auto 面板用的就是它）
 
-<details>
-<summary><b>更多面板截图（内核版本 / 代理节点 / 打码日志 / 设置）</b></summary>
+统一信封：`{"ok":true,"data":{...}}` / `{"ok":false,"error":{"code","message","detail"}}`，
+认证头 `X-Auth-Token: <SOLVER_TOKEN>`。
 
-![内核版本](docs/images/panel-kernels.png)
-![代理节点](docs/images/panel-proxies.png)
-![打码日志](docs/images/panel-logs.png)
-![设置](docs/images/panel-settings.png)
+| 方法 | 路径 | 作用 |
+| --- | --- | --- |
+| GET | `/v1/health` | 内核 / 出口 / 作业队列概况 |
+| GET | `/v1/egress` | 出口列表 |
+| POST | `/v1/egress/register` | 登记出口 `{name,endpoint,kind,ttlSec}` |
+| POST | `/v1/egress/probe` | 探活（全部或 `{name}`） |
+| DELETE | `/v1/egress/{name}` | 注销出口 |
+| POST | `/v1/jobs` | 提交作业 `{type,params}`（可带 `Idempotency-Key`） |
+| GET | `/v1/jobs/{id}` | 查作业状态 |
+| DELETE | `/v1/jobs/{id}` | 取消作业 |
 
-</details>
+作业类型：`xiaomi.checkin-token`、`egress.probe`、`egress.refresh`。
+错误码：`E_NO_EGRESS` / `E_EGRESS_FAIL` / `E_KERNEL` / `E_CAPTCHA_TYPE` / `E_TIMEOUT` / `E_AUTH`。
 
-<details>
-<summary><b>面板 API 一览（均需鉴权：cookie 或 <code>X-Auth-Token</code>）</b></summary>
+**手机出口自动发现**：手机出口 App 的 SSH 反向隧道落在 `127.0.0.1:10808` 时，
+求解端每 60 秒自动探活并登记成 `auto:127.0.0.1:10808`，手机端不需要改任何代码、
+也不用把令牌打进 APK。端口不同就设环境变量 `PHONE_EGRESS=127.0.0.1:10808,...`。
+
+## 管理接口（脚本可直接调）
+
+求解服务**不自带页面**，管理界面在 auto 面板的「求解服务」页。下面的 `/api/*` 仍然保留，
+供脚本或 auto 面板的 `/api/solver/admin/*` 转发调用，统一用 `X-Auth-Token: <SOLVER_TOKEN>`。
 
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| GET | `/api/status`、`/api/metrics` | 内核状态、成功率 / 耗时趋势、代理池 |
-| GET / POST | `/api/settings` | 读 / 写安全设置（`securityMode` / `ipWhitelist`） |
 | GET | `/api/kernels` | 3 个版本槽位、已装版本列表与激活版本 |
 | POST | `/api/kernels/activate` | `{version}` 热切换 / 回滚 / 更新 |
 | POST | `/api/kernels/install` | `{branch}` 从 GitHub 拉取该分支内核装成新版本（默认不激活） |
@@ -112,12 +120,11 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/i
 | POST | `/api/subscriptions`、`/api/subscriptions/interval`、`/api/subscriptions/pull` | 新增订阅 / 设置周期 / 拉取全部 |
 | POST | `/api/subscriptions/<id>/refresh`、`/api/subscriptions/<id>/toggle` | 单项拉取 / 启停 |
 | DELETE | `/api/subscriptions/<id>` | 删除订阅 |
+| GET | `/api/status`、`/api/metrics` | 内核状态、成功率 / 耗时趋势、代理池 |
+| GET / POST | `/api/settings` | 读 / 写访问安全设置（`securityMode` / `ipWhitelist`） |
 | GET | `/api/logs?type=&q=&result=`、`/api/logs/runs` | 日志查询（runs / service / proxy） |
 | GET | `/api/logs/stream?type=`、`/api/logs/download?type=` | SSE 实时跟随 / 下载 |
 | DELETE | `/api/logs?type=` | 清空该类日志 |
-| POST | `/api/login`、`/api/logout` | 令牌换 cookie / 退出 |
-
-</details>
 
 ## 内核版本与热切换
 
@@ -126,9 +133,9 @@ wget -qO- https://raw.githubusercontent.com/Vardven/miclub-checkin-solver/main/i
 - 版本目录名 `<分支>-<内核文件内容 sha256 前 8 位>`；同内容重复安装不会产生多余版本。
 - **只保留 3 个槽位**：装新版本成为 `next`（替换旧 `next`）；激活 `next` 时旧 `current` 变成 `previous`；回滚 `previous` 时与 `current` 互换，随时可再更新或回滚；多余版本自动清理。
 - 切换 / 激活 / 回滚**不重启服务**：新请求按 `config/active_kernel.json` 指针立即使用新版本，在途请求仍用原版本。
-- 拿新版本的两种方式（都不自动激活）：① 面板「内核版本」填分支名点「检查并安装新内核」；② 再次运行一行安装命令。
+- 拿新版本的两种方式（都不自动激活）：① auto 面板「求解端运维 → 内核 → 拉取最新内核」；② 再次运行一行安装命令。
 - 内核目录自包含 `run_checkin.mjs`、`key.py`、`kernel_solve.py`、`refresh_proxies.py` 与 `kernel.json`；跨版本共享 `config/`、`cn_proxies.txt`、`custom_proxies.txt`、`logs/`、`models/`、`node_modules/`（版本目录内用软链）。
-- 版本专属参数（config / data 超时、并发数、订阅抽样上限、公共 k 值、自定义节点文本等）按版本隔离，由网关启动子进程时注入；优先级：**面板参数 > `.env` > 代码默认值**，改动即时生效。
+- 版本专属参数（config / data 超时、并发数、订阅抽样上限、公共 k 值、自定义节点文本等）按版本隔离，由网关启动子进程时注入；优先级：**版本参数 > `.env` > 代码默认值**，改动即时生效。
 
 ## 接口
 
@@ -174,7 +181,7 @@ CAPTCHA_API_KEY  = <与 SOLVER_TOKEN 相同的随机令牌>
 本项目**不内置任何代理来源、订阅链接或节点**，作者也不提供代理，程序不会抓取公开代理列表。出口池只来自：
 
 1. **自定义节点** `custom_proxies.txt`（每行一个 `host:port`，支持 `socks5://` 前缀与 `#` 注释）。
-2. **代理订阅**：在面板「代理订阅」添加你自己的订阅链接，拉取到的节点经筛查验证后才会入池。
+2. **代理订阅**：在 auto 面板「求解端运维 → 订阅」添加你自己的订阅链接，拉取到的节点经筛查验证后才会入池。
 3. **手机出口 App**（可选）：用一台闲置大陆 Android 手机当出口，见下图与 [`android-exit/README.md`](android-exit/README.md)。
 
 ### 手机出口 App（可选）
@@ -193,7 +200,7 @@ adb install -r android-exit/build/exit.apk
 ```
 
 - `EXIT_KEY_FILE` 是已加入服务器 `root` 的 `~/.ssh/authorized_keys` 的**专用 ed25519 私钥**；服务器地址与私钥只在构建时注入 APK，仓库不含真实 IP / 私钥 / 已签名 APK。
-- 手机打开 App 点「开启出口」，通知栏出现常驻通知（含「关闭」按钮），状态变绿即已开启；服务器上确认 `ss -lntp | grep 10808`，再把 `127.0.0.1:10808` 写进 `custom_proxies.txt`（或面板「代理节点」）并刷新代理池。
+- 手机打开 App 点「开启出口」，通知栏出现常驻通知（含「关闭」按钮），状态变绿即已开启；服务器上确认 `ss -lntp | grep 10808`，再把 `127.0.0.1:10808` 写进 `custom_proxies.txt`（或在 auto 面板「求解端运维 → 高级：自定义代理」里填）并刷新代理池。
 - 锁屏 / 切后台保持在线，换网络（WiFi ↔ 流量）自动重连；重启或强停后需重新打开 App 点一次开启。
 - 手机不要开全局 VPN / 代理类 App，否则出口 IP 被改成境外，拿不到 `t=7`。小米 / 澎湃 OS 需允许自启动、省电策略「无限制」，详见 [`android-exit/README.md`](android-exit/README.md)。
 
@@ -218,11 +225,11 @@ socks5://5.6.7.8:2000
 - 只支持**无认证**的 SOCKS5（Playwright 侧无法透传用户名密码）；节点必须是大陆出口，否则拿不到 `t=7`。
 - 每次刷新时自定义节点**优先做完整验证**（`reCAPTCHA=false` 且 `t=7`），通过的排在代理池最前面；本轮没通过的也会**保底写入** `cn_proxies.txt`，失效节点靠临时降权机制处理。
 - Docker / 不想编辑文件时可在 `.env` 写 `CUSTOM_PROXIES=1.2.3.4:1080,5.6.7.8:2000`，与文件合并去重。
-- 也可在面板「代理节点」页编辑、查看代理池状态（来源 / 最近成功 / 临时降权）并立即刷新；改完无需重启。
+- 也可在 auto 面板「求解端运维 → 代理池」查看代理池状态（来源 / 最近成功 / 临时降权）并立即刷新；改完无需重启。
 
 **代理订阅**
 
-- 面板「代理订阅」添加**你自己的**订阅 URL，拉取间隔默认 30 分钟，可手动立即拉取、启停与删除。仓库与安装脚本不预置任何订阅链接。
+- auto 面板「求解端运维 → 订阅」添加**你自己的**订阅 URL，拉取间隔默认 30 分钟，可手动立即拉取、启停与删除。仓库与安装脚本不预置任何订阅链接。
 - 支持纯文本 `ip:port`、Clash YAML（`server` + `port`）、base64 三种格式；拉取后写入 `config/subscription_nodes.txt`，仅作为激活内核 `refresh_proxies.py` 的**筛查候选**（不保底入池，仍需通过 `reCAPTCHA=false` 且 `t=7` 验证）。
 - 仅允许 http/https 公网地址：10 秒超时、2MB 上限、禁止重定向与内网 / 环回 / 保留地址（防 SSRF），解析结果也会过滤内网 IP。
 - 订阅配置存 `config/subscriptions.json`（含每个订阅上次拉取时间、节点数、失败原因）。
@@ -294,7 +301,7 @@ docker compose up -d --build
 <details>
 <summary><b>环境变量与安全设置（点开完整表）</b></summary>
 
-面板「内核版本 → 版本专属参数」里的设置由网关在启动内核子进程时注入环境变量，**优先于 `.env` 里的同名变量；`.env` 又优先于代码默认值**，按版本隔离，参数改动即时生效。
+`/api/kernels/<版本>/params` 里的版本专属参数由网关在启动内核子进程时注入环境变量，**优先于 `.env` 里的同名变量；`.env` 又优先于代码默认值**，按版本隔离，参数改动即时生效。
 
 | 环境变量 | 必填 | 默认 | 说明 |
 |---|---|---|---|
@@ -311,7 +318,7 @@ docker compose up -d --build
 | `CN_CHECK_WORKERS` / `DATA_CHECK_WORKERS` | 否 | `16` / `8` | 订阅节点 config / data 阶段并发数 |
 | `SAMPLE_SIZE` | 否 | `900` | 订阅节点每轮参与筛查的上限，防止大订阅拖慢整轮 |
 
-面板「设置」页还能改**访问安全**：`securityMode`（`all` 对外开放 / `localhost` 仅本机 / `whitelist` IP 白名单）与 `ipWhitelist`，存 `config/settings.json`。它**只限制管理面板与 `/api/` 管理接口**，两个求解接口不受影响；本机 `127.0.0.1` 始终允许。公网部署建议「仅本机 + SSH 隧道」或反向代理 + HTTPS。
+`/api/settings` 还能改**访问安全**：`securityMode`（`all` 对外开放 / `localhost` 仅本机 / `whitelist` IP 白名单）与 `ipWhitelist`，存 `config/settings.json`。它**只限制 `/api/` 管理接口**，求解接口不受影响；本机 `127.0.0.1` 始终允许。公网部署建议「仅本机 + SSH 隧道」或反向代理 + HTTPS。
 
 </details>
 
@@ -334,15 +341,15 @@ miclub-checkin-solver/
 ├── .gitignore
 ├── requirements.txt         # Python 依赖
 ├── package.json / package-lock.json
-├── host_app.py              # 面板 + API 网关（常驻：鉴权/日志/代理池/版本注册/订阅/设置）
+├── host_app.py              # 薄启动器（import gateway.server 后起线程）
+├── gateway/                 # 网关：/v1/* 协议 + /api/* 管理接口 + 作业队列 + 出口池
 ├── kernels.py               # 内核注册表、3 版本槽位、按版本参数、全局设置、子进程环境
 ├── subscriptions.py         # 代理订阅拉取/解析/缓存/周期任务（SSRF 防护）
 ├── kernel_solve.py          # /solve 的一次性内核（复制到各版本目录）
 ├── key.py                   # 调 ClickPy 算图标点击坐标（内核文件）
 ├── run_checkin.mjs          # 无头 Chromium 走验证页并换 token（内核文件）
 ├── refresh_proxies.py       # 收集并验证大陆 SOCKS5 代理（内核文件）
-├── static/                  # 管理面板前端
-├── docs/images/             # README 示意图（SVG）与面板截图
+├── docs/images/             # README 示意图（SVG）
 ├── android-exit/            # 可选：手机出口 App 源码、预编译库与构建脚本（自带 ssh + microsocks）
 ├── install.sh               # 一键安装脚本（版本化安装，Ubuntu 24.04）
 ├── Dockerfile
@@ -357,12 +364,12 @@ miclub-checkin-solver/
 ├── config/
 │   ├── active_kernel.json   # previous / current / next 三个槽位（原子写入）
 │   ├── kernels/<版本>.json  # 该版本专属参数
-│   ├── settings.json        # 面板访问安全设置
+│   ├── settings.json        # 管理接口访问安全设置
 │   ├── subscriptions.json   # 订阅列表与状态
 │   └── subscription_nodes.txt# 订阅节点缓存（筛查候选）
 ├── cn_proxies.txt           # 用户节点筛查结果（可用代理池）
 ├── custom_proxies.txt       # 自定义节点（升级不覆盖）
-├── logs/runs.jsonl          # 结构化求解记录（面板日志与成功率来源）
+├── logs/runs.jsonl          # 结构化求解记录（管理接口日志与成功率来源）
 ├── logs/service.log、logs/cn_proxies.log
 ├── .venv/  node_modules/  models/
 └── .env

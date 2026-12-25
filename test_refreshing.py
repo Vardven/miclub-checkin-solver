@@ -17,7 +17,7 @@ sys.modules["bili_ticket_gt_python"] = bt
 
 import time
 import builtins
-import host_app  # noqa: E402
+from gateway import runtime as host_app  # noqa: E402  (重构后 trigger_refresh 搬到了 gateway.runtime)
 
 # 避免 os.makedirs / log() 触碰被沙箱限制的文件系统
 _real_os = os

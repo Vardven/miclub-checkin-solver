@@ -7,7 +7,7 @@
 <text x="70" y="145" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
 <text x="96" y="146" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="15.5" font-weight="700" fill="#0F172A" text-anchor="start">受理请求</text>
 <line x1="56" y1="172" x2="222" y2="172" stroke="#E2E8F0" stroke-width="1"/>
-<text x="56" y="206" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.2" font-weight="400" fill="#334155" text-anchor="start">host_app 校验令牌</text>
+<text x="56" y="206" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.2" font-weight="400" fill="#334155" text-anchor="start">gateway 校验令牌</text>
 <text x="56" y="236" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.2" font-weight="400" fill="#334155" text-anchor="start">解析激活内核版本</text>
 <text x="56" y="266" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.2" font-weight="400" fill="#334155" text-anchor="start">选择大陆出口代理</text>
 <path d="M 240 235 L 258 235" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-sl)"/>
