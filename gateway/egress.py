@@ -141,14 +141,16 @@ class EgressPool:
 
     # ---- 对外 ----
     def _registered(self, now=None):
-        """未过期的登记节点，按 endpoint 建索引（同一 endpoint 只保留一条）。"""
+        """未过期的登记节点，按 endpoint 建索引（同一 endpoint 只保留一条，最新登记的胜出）。"""
         now = time.time() if now is None else now
         out = {}
         with self._lock:
             for item in self._registry.values():
                 if item["expiresAt"] and item["expiresAt"] < now:
                     continue
-                out.setdefault(item["endpoint"], item)
+                cur = out.get(item["endpoint"])
+                if cur is None or item.get("addedAt", 0) >= cur.get("addedAt", 0):
+                    out[item["endpoint"]] = item
         return out
 
     def nodes(self):
@@ -220,11 +222,17 @@ class EgressPool:
         now = time.time()
         with self._lock:
             old = self._registry.get(name)
+            # 同一个 endpoint 只留一条：手动登记的名字覆盖自动登记的 auto:xxx
+            last_ok = old["lastOkAt"] if old else 0.0
+            for other, item in list(self._registry.items()):
+                if other != name and item["endpoint"] == endpoint:
+                    last_ok = max(last_ok, item.get("lastOkAt", 0.0))
+                    del self._registry[other]
             self._registry[name] = {
                 "name": name, "endpoint": endpoint, "kind": kind,
-                "addedAt": old["addedAt"] if old else now,
+                "addedAt": now,
                 "expiresAt": now + ttl_sec if ttl_sec else 0.0,
-                "lastOkAt": old["lastOkAt"] if old else 0.0,
+                "lastOkAt": last_ok,
                 "lastProbeAt": now,
                 "deadUntil": 0.0,
                 "error": "",
@@ -255,6 +263,12 @@ class EgressPool:
             ok, ms, err = probe_endpoint(ep, timeout=3)
             with self._lock:
                 item = self._registry.get(name)
+                if item is None:
+                    # 用户手动登记过同一 endpoint（比如「红米K70E」），就复用那条，不再另建 auto:xxx
+                    for other in self._registry.values():
+                        if other["endpoint"] == ep:
+                            item = other
+                            break
                 if ok:
                     if item is None:
                         self._registry[name] = {
@@ -282,10 +296,14 @@ class EgressPool:
         """探活：name 为空时探所有注册节点（文件节点只探前 8 条，避免刷爆）。"""
         now = time.time()
         targets = []
+        seen_ep = set()
         with self._lock:
             for item in self._registry.values():
                 if name and item["name"] != name:
                     continue
+                if item["endpoint"] in seen_ep:
+                    continue
+                seen_ep.add(item["endpoint"])
                 targets.append((item["name"], item["endpoint"], True))
         if not name:
             reg_eps = set(self._registered(now))

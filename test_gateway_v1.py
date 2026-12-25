@@ -149,6 +149,16 @@ def main():
             ns = pool.nodes()
             check("同 endpoint 只算一条", len(ns) == 1 and ns[0]["kind"] == "phone", ns)
             check("stats.total == 1", pool.stats()["total"] == 1, pool.stats())
+
+            # 手动登记一个自定义名字，覆盖自动登记那条
+            pool.register("红米K70E", "127.0.0.1:10808", kind="phone", ttl_sec=0)
+            ns = pool.nodes()
+            check("手动登记覆盖自动名", len(ns) == 1 and ns[0]["name"] == "红米K70E", ns)
+
+            # 隧道探活（端口未开，必然失败）不应再另建 auto:xxx
+            pool.autodetect(["127.0.0.1:10808"])
+            names = [n["name"] for n in pool.nodes()]
+            check("autodetect 不新建重复节点", names == ["红米K70E"], names)
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
