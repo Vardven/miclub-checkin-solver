@@ -25,8 +25,11 @@ TOKEN = runtime.TOKEN
 LOG_TYPES = runtime.LOG_TYPES
 JOB_TYPES = ("xiaomi.checkin-token", "egress.probe", "egress.refresh")
 TIMEOUT_MIN_MS = 20000
-TIMEOUT_MAX_MS = 100000
-TIMEOUT_DEFAULT_MS = 80000
+TIMEOUT_MAX_MS = 120000
+TIMEOUT_DEFAULT_MS = 100000
+# GET /v1/jobs/{id}?wait=N 的上限：一次请求最多挂 25 秒等作业终态。
+# 挂太久会被 Cloudflare / 反代 30 秒超时掐断，25 秒留足余量。
+MAX_JOB_WAIT_SEC = 25.0
 
 
 def _job_runner(job):
@@ -74,11 +77,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send(self, code, payload):
         body = protocol.dumps(payload)
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # 长轮询期间客户端（Worker）超时断开是正常现象，不要往 stderr 刷栈
+            pass
 
     def _send_with_headers(self, code, payload, extra):
         body = protocol.dumps(payload)
@@ -210,7 +217,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, protocol.ok({"jobs": jobs.STORE.list(one("limit", "20"))}))
             if path.startswith("/v1/jobs/"):
                 job = jobs.STORE.get(path[len("/v1/jobs/"):])
-                return self._send(200, protocol.ok({"job": job.public()}))
+                # 长轮询：?wait=20 表示最多挂 20 秒等作业进终态，期间一有结果立刻返回。
+                # Cloudflare Worker 单次调用只有 50 个 subrequest，1.5 秒轮询一次会在 60 秒里烧光额度；
+                # 长轮询把 40+ 次请求压到 2~4 次（auto 侧 solverGetJob 带 wait 参数）。
+                try:
+                    wait_sec = float(one("wait", "0") or 0)
+                except (TypeError, ValueError):
+                    wait_sec = 0.0
+                wait_sec = max(0.0, min(wait_sec, MAX_JOB_WAIT_SEC))
+                waited = 0.0
+                if wait_sec > 0 and job.state not in jobs.TERMINAL:
+                    started = time.time()
+                    wait_job(job, int(wait_sec * 1000))
+                    waited = time.time() - started
+                return self._send(200, protocol.ok({"job": job.public(), "waitedMs": int(waited * 1000)}))
             return self._send(404, protocol.error("E_NOT_FOUND", "路径不存在：%s" % path))
         except ApiError as exc:
             return self._send(exc.status, exc.payload())

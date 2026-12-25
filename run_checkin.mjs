@@ -19,6 +19,9 @@ const N = '0xaf17cd2e4b8043f0581f3933570b6e83ed1a6e661105508449c4b31b12483ac7f15
 const pub = crypto.createPublicKey({ key: { kty: 'RSA', n: Buffer.from(BigInt(N).toString(16).padStart(512, '0'), 'hex').toString('base64url'), e: 'AQAB' }, format: 'jwk' });
 const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz1234567890!@#$%^&*()-=_+~`{}[]|:<>?/.';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 只有「代理/隧道本身连不上」才算出口已死；页面慢、选择器等不到只是瞬时失败，下一轮重试即可。
+const PROXY_DEAD_RE = /ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_SOCKS_CONNECTION_FAILED|ERR_PROXY_AUTH|ERR_CONNECTION_REFUSED|ECONNREFUSED/i;
+const isProxyDeadError = (msg) => PROXY_DEAD_RE.test(String(msg || ''));
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 const DEBUG = !!process.env.DEBUG;
 const started = Date.now();
@@ -115,8 +118,17 @@ async function attempt(px) {
         try { recordVerify(await resp.text()); } catch {}
       }
     });
-    await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(40000, remain()) });
-    await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(45000, remain()) });
+    try {
+      await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(40000, remain()) });
+    } catch (e) {
+      // 代理隧道断开会带 ERR_PROXY_CONNECTION_FAILED / ERR_TUNNEL_CONNECTION_FAILED；普通超时只是慢
+      throw Object.assign(e, { stage: isProxyDeadError(e && e.message) ? 'browser' : 'load' });
+    }
+    try {
+      await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(45000, remain()) });
+    } catch (e) {
+      throw Object.assign(e, { stage: 'wait' });
+    }
     await page.waitForTimeout(3000);
     const info = await page.evaluate(() => {
       const wrap = document.querySelector('.geetest_item_wrap');
@@ -168,6 +180,10 @@ try {
 } catch (err) {
   const stage = (err && err.stage) || 'browser';
   const nonCn = !!(err && err.nonCn);
-  console.log(JSON.stringify({ success: false, error: String((err && err.message) || err).slice(0, 300), stage, nonCn: nonCn || undefined, proxyDead: (stage === 'browser' || stage === 'data') && !nonCn, elapsedMs: Date.now() - started }));
+  const msg = String((err && err.message) || err);
+  // 瞬时失败（页面加载慢/选择器超时/点选未通过）不标死出口，让网关在时间预算内再试一轮；
+  // 只有明确的隧道/代理连不上才标死，且网关的 DEAD_TTL 已缩短为 120s。
+  const proxyDead = !nonCn && (stage === 'browser' || stage === 'data') && isProxyDeadError(msg);
+  console.log(JSON.stringify({ success: false, error: msg.slice(0, 300), stage, nonCn: nonCn || undefined, proxyDead: proxyDead || undefined, transient: (proxyDead || nonCn) ? undefined : true, elapsedMs: Date.now() - started }));
 }
 process.exit(0);
