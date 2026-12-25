@@ -54,3 +54,15 @@
 - 没在 `test` 上测过的改动不进 `main`。
 - 开发分支合进 `test`、验证通过并合进 `main` 之后立刻删除，远端不要留。
 - 本机 SSH 22 端口连不上 GitHub 时走 443：`GIT_SSH_COMMAND="ssh -o Hostname=ssh.github.com -p 443" git push origin test`。
+
+## 开源版红线（每次提交前对照）
+
+1. **不提交个人敏感信息**：小米账号 ID / userId、passToken、Cookie、真实域名与 IP、SSH 私钥、各类令牌（`SOLVER_TOKEN` / `SETUP_TOKEN` / `DATA_KEY` / `CAPTCHA_API_KEY`）一律不进仓库；示例统一写 `<你的域名>`、`<SERVER_IP>`、`xxx`。运行时文件（`custom_proxies.txt`、`cn_proxies.txt`、`config/`、`logs/`、`kernels/`、`models/*`、`.env`）已在 `.gitignore`。提交前自查：
+
+   ```bash
+   git diff --cached | grep -nE "passToken|SOLVER_TOKEN=|SETUP_TOKEN=|DATA_KEY=|<你的域名>|<服务器IP>"
+   ```
+
+2. **公版优先**：所有功能按「用户自己添加账号 / 节点 / 订阅」设计，不内置、不硬编码任何个人账号、个人服务器、个人代理；默认值只能是空或占位符。
+3. **README 必须带 Star 图**：文末固定放 Star History（`https://api.star-history.com/svg?repos=<owner>/<repo>&type=Date&v=2`）。
+4. **README 简洁、图文并茂**：大段文字收进 `<details>` 折叠；独立主题拆成单独文档（手机出口 App → `android-exit/README.md`，架构 → `docs/images/` 配图），README 只留一句说明 + 链接。
