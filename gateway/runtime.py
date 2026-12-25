@@ -325,19 +325,48 @@ def read_custom_text():
 
 def write_custom_text(text):
     lines = parse_custom_text(text)
+    old_lines = parse_custom_text(read_custom_text())
+    removed = [x for x in old_lines if x not in set(lines)]
     with open(CUSTOM_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + ("\n" if lines else ""))
-    # 自定义节点直接进入 cn_proxies.txt 的第一段，下一次 load_proxies 立刻可见
+    # 自定义节点直接进入 cn_proxies.txt 的第一段，下一次 load_proxies 立刻可见；
+    # 从自定义列表里删掉的节点必须同时从 cn_proxies.txt 移除，否则出口池里永远删不掉。
     try:
         existing = []
         with open(PROXY_FILE, "r", encoding="utf-8") as f:
-            existing = [l.rstrip("\n") for l in f if l.strip() and not l.strip().startswith("#")]
-        merged = list(dict.fromkeys(lines + existing))
+            existing = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+        gone = set(removed)
+        merged = list(dict.fromkeys(lines + [x for x in existing if x not in gone]))
         with open(PROXY_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(merged) + ("\n" if merged else ""))
     except OSError:
         pass
-    return {"success": True, "count": len(lines), "items": lines}
+    return {"success": True, "count": len(lines), "items": lines, "removed": removed}
+
+
+def remove_file_egress(ep):
+    """从自定义 / 代理文件里删掉一条出口（file 来源节点没有 registry 记录，unregister 删不到）。"""
+    ep = str(ep or "").strip()
+    if not ep:
+        return False
+    changed = False
+    for path in (CUSTOM_FILE, PROXY_FILE):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        keep = [l for l in lines if l.strip() != ep]
+        if len(keep) != len(lines):
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(keep) + ("\n" if keep else ""))
+                changed = True
+            except OSError:
+                pass
+    if changed:
+        log("egress removed from file:", ep)
+    return changed
 
 
 def proxy_pool_state():

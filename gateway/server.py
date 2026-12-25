@@ -186,6 +186,9 @@ class Handler(BaseHTTPRequestHandler):
             name = unquote(path[len("/v1/egress/"):]).strip("/")
             removed = runtime.POOL.unregister(name)
             if not removed:
+                # 文件来源的出口（自定义代理 / cn_proxies.txt）不在 registry 里，得从文件里删
+                removed = runtime.remove_file_egress(name)
+            if not removed:
                 return self._send(404, protocol.error("E_NOT_FOUND", "出口不存在：%s" % name))
             runtime.log("egress unregistered:", name)
             return self._send(200, protocol.ok({"name": name, "removed": True}))
