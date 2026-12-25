@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="520" viewBox="0 0 1400 520">
+<marker id="a-sl" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#94A3B8"/></marker><marker id="a-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2563EB"/></marker><marker id="a-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#16A34A"/></marker>
+<rect x="0" y="0" width="1400" height="520" rx="0" fill="#FFFFFF" stroke="none" stroke-width="1.2"/>
+<text x="40" y="46" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="18" font-weight="700" fill="#0F172A" text-anchor="start">手机出口 App（android-exit/）：用闲置 Android 手机当自己的中国大陆出口</text>
+<rect x="40" y="120" width="300" height="220" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="64" y="158" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#0F172A" text-anchor="start">Solver 服务器（任意地区）</text>
+<text x="64" y="192" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#64748B" text-anchor="start">custom_proxies.txt 里填：</text>
+<rect x="64" y="204" width="200" height="34" rx="9" fill="#EFF6FF" stroke="#BFDBFE"/>
+<text x="164" y="226" font-family="'Cascadia Code','Consolas','SFMono-Regular',monospace" font-size="14" font-weight="700" fill="#1D4ED8" text-anchor="middle">127.0.0.1:10808</text>
+<text x="64" y="270" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#475569" text-anchor="start">网关 / 内核经本地 10808 端口</text>
+<text x="64" y="294" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#475569" text-anchor="start">使用这台手机的网络访问目标</text>
+<text x="64" y="322" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11.5" font-weight="400" fill="#64748B" text-anchor="start">只监听服务器本机，不对公网开放</text>
+<path d="M 344 230 L 470 230" fill="none" stroke="#2563EB" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-blue)"/>
+<text x="407" y="206" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11.5" font-weight="600" fill="#2563EB" text-anchor="middle">SSH 反向隧道 -R</text>
+<text x="407" y="252" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="middle">sshd 127.0.0.1:10808</text>
+<text x="407" y="270" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="10.5" font-weight="400" fill="#64748B" text-anchor="middle">密钥认证</text>
+<rect x="470" y="108" width="530" height="262" rx="18" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.6"/>
+<text x="496" y="146" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="16" font-weight="700" fill="#1E3A8A" text-anchor="start">Android 手机 · 签到出口 App（自包含）</text>
+<text x="496" y="170" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#475569" text-anchor="start">TunnelService 前台服务 · START_STICKY · WakeLock</text>
+<rect x="496" y="190" width="232" height="118" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="512" y="220" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="700" fill="#0F172A" text-anchor="start">ssh（OpenSSH 10.6）</text>
+<text x="512" y="245" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#334155" text-anchor="start">自动重连 22 / 8443</text>
+<text x="512" y="266" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#334155" text-anchor="start">ServerAlive 10s × 3</text>
+<text x="512" y="287" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#334155" text-anchor="start">ExitOnForwardFailure</text>
+<rect x="742" y="190" width="234" height="118" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="758" y="220" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="700" fill="#0F172A" text-anchor="start">microsocks</text>
+<text x="758" y="245" font-family="'Cascadia Code','Consolas','SFMono-Regular',monospace" font-size="12" font-weight="600" fill="#334155" text-anchor="start">127.0.0.1:1080</text>
+<text x="758" y="266" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#334155" text-anchor="start">无认证 SOCKS5</text>
+<text x="758" y="287" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#334155" text-anchor="start">仅本机监听</text>
+<text x="496" y="340" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.5" font-weight="400" fill="#475569" text-anchor="start">界面：状态 +「开启出口 / 关闭出口」两个按钮</text>
+<path d="M 1004 230 L 1100 230" fill="none" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round" marker-end="url(#a-sl)"/>
+<text x="1052" y="212" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11" font-weight="500" fill="#64748B" text-anchor="middle">手机当前网络</text>
+<text x="1052" y="252" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11" font-weight="500" fill="#64748B" text-anchor="middle">（大陆出口）</text>
+<rect x="1100" y="120" width="260" height="220" rx="16" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+<text x="1124" y="158" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="15" font-weight="700" fill="#0F172A" text-anchor="start">目标站点</text>
+<text x="1124" y="188" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="13" font-weight="600" fill="#334155" text-anchor="start">验证页 + 验证码挑战</text>
+<text x="1124" y="214" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#64748B" text-anchor="start">大陆出口 → t=7 极验点选</text>
+<text x="1124" y="244" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12" font-weight="400" fill="#64748B" text-anchor="start">成功后返回</text>
+<text x="1124" y="270" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="14" font-weight="700" fill="#16A34A" text-anchor="start">签到 token</text>
+<text x="1124" y="308" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="11" font-weight="400" fill="#64748B" text-anchor="start">与在服务器直接填大陆节点等价</text>
+<text x="40" y="418" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.8" font-weight="400" fill="#334155" text-anchor="start">• 单 App 自包含：内置 ssh、microsocks 与依赖库，无需 Termux 或其他插件。</text>
+<text x="40" y="447" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.8" font-weight="400" fill="#334155" text-anchor="start">• 服务器地址与 ed25519 私钥在构建时注入（EXIT_HOST / EXIT_KEY_FILE），仓库不保存密钥与已签名 APK。</text>
+<text x="40" y="476" font-family="'Segoe UI','Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif" font-size="12.8" font-weight="400" fill="#334155" text-anchor="start">• 锁屏 / 切后台保持在线；WiFi 与流量切换后自动重连；重启或强停后需打开 App 点一次「开启出口」。</text>
+</svg>
