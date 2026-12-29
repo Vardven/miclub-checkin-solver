@@ -14,6 +14,7 @@
 ## 特性
 
 - **单 App 自包含**：APK 内置 OpenSSH、microsocks 与依赖库，不需要 Termux / 其他插件。
+- **中继模式（可选）**：手机网络到服务器的 SSH 直连不稳定时，可让 SSH 走 Cloudflare Worker 的 WebSocket 中继（`wss://<host>/relay`），手机端由 `RelayBridge` 把 `127.0.0.1:2222` 转发到中继，再连服务器的 22/8443。
 - 界面只有一个开关：状态 +「开启出口 / 关闭出口」，轮询 `127.0.0.1:1080` 显示运行状态。
 - 前台服务（`specialUse`）+ `WakeLock` + `START_STICKY`：切到后台、锁屏继续运行；通知栏常驻并带「关闭」快捷按钮。
 - 网络断开/切换后自动重连：SSH 依次尝试 `22`、`8443` 端口，`ServerAliveInterval=10 × 3`、`ExitOnForwardFailure=yes`。
@@ -42,11 +43,15 @@ export ANDROID_HOME=/path/to/android-sdk        # 或分别设置 ANDROID_BUILD_
 EXIT_HOST=<SERVER_IP> \
 EXIT_USER=root \
 EXIT_KEY_FILE=$HOME/.ssh/exit_ed25519 \
+EXIT_RELAY_HOST=test.testmi.708808.xyz \
+EXIT_RELAY_TOKEN=<与 Worker 的 RELAY_TOKEN 相同> \
 bash android-exit/build_app.sh
 
 # 产物：android-exit/build/exit.apk
 adb install -r android-exit/build/exit.apk       # 系统拦截时：push 到 /data/local/tmp 后 pm install -r -g
 ```
+
+- `EXIT_RELAY_HOST` / `EXIT_RELAY_TOKEN` 是可选的：两个都设置时 APK 走 WebSocket 中继（见下文「中继模式」），都不设置则 SSH 直连 `EXIT_HOST`；只设一个会报错退出。中继端点由 [xiaomi-community-auto](https://github.com/Vardven/xiaomi-community-auto) 的 Worker 提供（`src/relay.js`，路径 `/relay`）。
 
 - `EXIT_HOST` 与私钥是在**构建时**写入 APK 的（`BuildCfg.java` 生成在工作目录、密钥复制到临时 assets），仓库里不含任何真实服务器地址或私钥。
 - 首次构建会在 `android-exit/build/exit.jks` 生成自签名密钥（口令在脚本里，仅本地调试用）；**后续升级要保留这个 keystore**（同一签名才能覆盖安装）；想彻底隔离请换自己的 keystore 并改脚本。
@@ -63,6 +68,7 @@ android-exit/
     ├── res/values/strings.xml
     ├── src/com/midaily/exit/
     │   ├── MainActivity.java    # 界面：状态卡 + 开启/关闭按钮
+    │   ├── RelayBridge.java     # 中继模式：本地 TCP ↔ wss://<host>/relay 双向转发
     │   └── TunnelService.java   # 前台服务：microsocks + ssh 反向隧道循环
     └── lib/arm64-v8a/           # 预编译二进制（见「第三方组件与许可证」）
 ```
@@ -73,6 +79,19 @@ android-exit/
 2. 在服务器确认隧道已建立：`ss -lntp | grep 10808` 应看到 `127.0.0.1:10808`。
 3. 把节点加进 solver：`custom_proxies.txt` 写入 `127.0.0.1:10808`（或面板「代理节点」里添加），再在面板点「立即刷新代理池」；之后中继即经这台手机的大陆网络访问小米。
 4. 不用时点 **关闭出口**（或通知里的「关闭」），进程与隧道立即停止。
+
+### 中继模式（SSH over Cloudflare WebSocket）
+
+手机所在网络到服务器 `22/8443` 的 TCP 经常握手超时（随身 WiFi、运营商 QoS 等）时，构建时设置 `EXIT_RELAY_HOST` + `EXIT_RELAY_TOKEN` 即可让 SSH 走 Cloudflare 边缘节点：
+
+```
+ssh → 127.0.0.1:2222 (RelayBridge) → wss://<EXIT_RELAY_HOST>/relay?token=<TOKEN>&port=<22|8443>
+      → Cloudflare Worker (src/relay.js) → 服务器 sshd
+```
+
+- 走中继时 `ssh` 的目标改为 `127.0.0.1`，并用 `-o HostKeyAlias=<EXIT_HOST>` 沿用直连时的 known_hosts 校验；反向转发 `-R 127.0.0.1:10808:127.0.0.1:1080` 不变。
+- 中继只允许 `22` / `8443` 两个端口，`RELAY_TOKEN` 与 Worker 变量一致；Worker 的 `RELAY_HOST` 默认是 solver 服务器 IP（见 `src/relay.js`）。
+- 直连可用时不建议开中继：多一跳 WS 会增加握手耗时；中继适合直连超时的网络环境。
 
 ### 保持在线
 

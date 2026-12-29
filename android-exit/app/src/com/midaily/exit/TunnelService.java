@@ -33,6 +33,8 @@ public class TunnelService extends Service {
     private static final String HOST = BuildCfg.HOST;
     private static final int[] PORTS = {22, 8443};
     private static final String KEY_ASSET = "id_ed25519";
+    /** 有 RELAY_HOST 时：ssh 连本机 RelayBridge（127.0.0.1:2222），经 Cloudflare Worker 中继到服务器，不直连。 */
+    private static final boolean USE_RELAY = BuildCfg.RELAY_HOST != null && BuildCfg.RELAY_HOST.length() > 0;
 
     private static volatile boolean active = false;
     private static volatile boolean stopRequested = false;
@@ -117,6 +119,7 @@ public class TunnelService extends Service {
         active = false;
         killProc(sshProc);
         killProc(microsocksProc);
+        RelayBridge.stop();
         sshProc = null;
         microsocksProc = null;
         if (worker != null) {
@@ -146,6 +149,7 @@ public class TunnelService extends Service {
         active = false;
         killProc(sshProc);
         killProc(microsocksProc);
+        RelayBridge.stop();
         sshProc = null;
         microsocksProc = null;
         if (worker != null) {
@@ -190,14 +194,27 @@ public class TunnelService extends Service {
             }
             int port = PORTS[idx % PORTS.length];
             idx++;
+            if (USE_RELAY) {
+                RelayBridge.ensureStarted();
+                RelayBridge.setTargetPort(port);
+            }
             Process p = null;
             try {
                 List<String> cmd = new ArrayList<String>();
                 cmd.add(new File(nativeDir, "libssh.so").getAbsolutePath());
                 cmd.add("-F");
                 cmd.add("/dev/null");
-                cmd.add("-p");
-                cmd.add(String.valueOf(port));
+                if (USE_RELAY) {
+                    // 经本机 RelayBridge（WebSocket 中继）连服务器：ssh 目标是 127.0.0.1:2222，
+                    // HostKeyAlias 让 known_hosts 仍按真实服务器地址记录主机密钥
+                    cmd.add("-p");
+                    cmd.add(String.valueOf(RelayBridge.LOCAL_PORT));
+                    cmd.add("-o");
+                    cmd.add("HostKeyAlias=" + HOST);
+                } else {
+                    cmd.add("-p");
+                    cmd.add(String.valueOf(port));
+                }
                 cmd.add("-N");
                 cmd.add("-i");
                 cmd.add(key.getAbsolutePath());
@@ -217,7 +234,7 @@ public class TunnelService extends Service {
                 cmd.add("BatchMode=yes");
                 cmd.add("-R");
                 cmd.add("127.0.0.1:10808:127.0.0.1:1080");
-                cmd.add(BuildCfg.USER + "@" + HOST);
+                cmd.add(BuildCfg.USER + "@" + (USE_RELAY ? "127.0.0.1" : HOST));
                 ProcessBuilder pb = new ProcessBuilder(cmd);
                 pb.environment().put("LD_LIBRARY_PATH", libDir.getAbsolutePath());
                 pb.environment().put("HOME", files.getAbsolutePath());
@@ -226,7 +243,7 @@ public class TunnelService extends Service {
                 pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new File(files, "ssh.log")));
                 p = pb.start();
                 sshProc = p;
-                appendLog(files, "ssh start port=" + port);
+                appendLog(files, "ssh start port=" + port + (USE_RELAY ? " (relay " + BuildCfg.RELAY_HOST + ")" : ""));
                 p.waitFor();
                 appendLog(files, "ssh exit code=" + safeExit(p));
             } catch (Throwable t) {
