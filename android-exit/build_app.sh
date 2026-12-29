@@ -10,7 +10,7 @@
 # 可选环境变量：
 #   EXIT_USER            登录服务器的用户名，默认 root
 #   EXIT_RELAY_HOST      可选：Cloudflare Worker 域名（如 test.testmi.708808.xyz），走 wss://<host>/relay 中继
-#   EXIT_RELAY_TOKEN     可选：与 Worker 的 RELAY_TOKEN 一致（与 EXIT_RELAY_HOST 同时设置才生效）
+#   EXIT_RELAY_TOKEN     可选：与 Worker 的 Secret RELAY_TOKEN 一致（与 EXIT_RELAY_HOST 同时设置才生效）
 #   JAVA_HOME            JDK 目录（未设置时用 PATH 上的 javac/java）
 #   ANDROID_HOME         Android SDK 目录（自动找 build-tools/34.0.0 与 platforms/android-34）
 #   ANDROID_BUILD_TOOLS  直接指定 build-tools 目录（含 aapt2）
