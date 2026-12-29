@@ -259,7 +259,9 @@ public class MainActivity extends Activity {
         exec.execute(new Runnable() {
             @Override
             public void run() {
-                final boolean up = isPortOpen();
+                // 必须同时满足：服务在跑 + 本地 1080 有监听。
+                // 只看端口会把 App 升级/被杀后遗留的孤儿 microsocks 当成「运行中」。
+                final boolean up = TunnelService.isActive() && isPortOpen();
                 handler.post(new Runnable() {
                     @Override
                     public void run() {

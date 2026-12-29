@@ -13,6 +13,7 @@ import android.os.PowerManager;
 import android.system.Os;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -119,6 +120,9 @@ public class TunnelService extends Service {
         active = false;
         killProc(sshProc);
         killProc(microsocksProc);
+        // 顺手清掉不属于本进程的孤儿（App 升级/进程被杀后遗留的 microsocks、libssh 会占着 1080 或 10808 转发）
+        killByName("libssh.so");
+        killByName("libmicrosocks.so");
         RelayBridge.stop();
         sshProc = null;
         microsocksProc = null;
@@ -149,6 +153,8 @@ public class TunnelService extends Service {
         active = false;
         killProc(sshProc);
         killProc(microsocksProc);
+        killByName("libssh.so");
+        killByName("libmicrosocks.so");
         RelayBridge.stop();
         sshProc = null;
         microsocksProc = null;
@@ -265,6 +271,10 @@ public class TunnelService extends Service {
 
     private void ensureMicrosocks(File files, String nativeDir, File libDir) throws Exception {
         if (microsocksProc != null && alive(microsocksProc)) return;
+        // 自己托管的 microsocks 不在了：先清掉可能占着 127.0.0.1:1080 的孤儿进程（旧版本/升级前遗留），
+        // 否则新进程 bind 失败，UI 仍会看到 1080 有监听，误判为「运行中」
+        killByName("libmicrosocks.so");
+        microsocksProc = null;
         List<String> cmd = new ArrayList<String>();
         cmd.add(new File(nativeDir, "libmicrosocks.so").getAbsolutePath());
         cmd.add("-q");
@@ -312,6 +322,44 @@ public class TunnelService extends Service {
         }
         try {
             Os.chmod(key.getAbsolutePath(), 384); // 0600
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** 扫描 /proc，把命令行里带 needle 的其他进程杀掉（用于清理 App 升级/进程被杀后遗留的孤儿）。 */
+    private static void killByName(String needle) {
+        try {
+            File[] dirs = new File("/proc").listFiles();
+            if (dirs == null) return;
+            int self = android.os.Process.myPid();
+            for (File d : dirs) {
+                String name = d.getName();
+                if (name.length() == 0 || !Character.isDigit(name.charAt(0))) continue;
+                int pid;
+                try {
+                    pid = Integer.parseInt(name);
+                } catch (Throwable t) {
+                    continue;
+                }
+                if (pid == self) continue;
+                FileInputStream in = null;
+                try {
+                    in = new FileInputStream(new File(d, "cmdline"));
+                    byte[] buf = new byte[512];
+                    int n = in.read(buf);
+                    if (n <= 0) continue;
+                    String cmd = new String(buf, 0, n, "UTF-8");
+                    if (cmd.indexOf(needle) >= 0) {
+                        android.os.Process.sendSignal(pid, 9);
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    try {
+                        if (in != null) in.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         } catch (Throwable ignored) {
         }
     }
