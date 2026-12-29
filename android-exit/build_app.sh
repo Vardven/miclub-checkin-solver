@@ -9,6 +9,8 @@
 #   EXIT_KEY_FILE  本机 ed25519 私钥文件路径（对应公钥需已加入服务器 root 的 authorized_keys）
 # 可选环境变量：
 #   EXIT_USER            登录服务器的用户名，默认 root
+#   EXIT_RELAY_HOST      可选：Cloudflare Worker 域名（如 test.testmi.708808.xyz），走 wss://<host>/relay 中继
+#   EXIT_RELAY_TOKEN     可选：与 Worker 的 RELAY_TOKEN 一致（与 EXIT_RELAY_HOST 同时设置才生效）
 #   JAVA_HOME            JDK 目录（未设置时用 PATH 上的 javac/java）
 #   ANDROID_HOME         Android SDK 目录（自动找 build-tools/34.0.0 与 platforms/android-34）
 #   ANDROID_BUILD_TOOLS  直接指定 build-tools 目录（含 aapt2）
@@ -25,6 +27,9 @@ OUT="$ROOT/build"
 EXIT_HOST="${EXIT_HOST:-}"
 EXIT_USER="${EXIT_USER:-root}"
 EXIT_KEY_FILE="${EXIT_KEY_FILE:-}"
+# 可选：走 Cloudflare Worker WebSocket 中继（不直连服务器）。都设置后 TunnelService 改连本机 RelayBridge。
+EXIT_RELAY_HOST="${EXIT_RELAY_HOST:-}"
+EXIT_RELAY_TOKEN="${EXIT_RELAY_TOKEN:-}"
 
 if [ -z "$EXIT_HOST" ]; then
   echo "错误：请设置 EXIT_HOST=<服务器 IP 或域名>" >&2
@@ -41,6 +46,21 @@ fi
 if [ -z "$EXIT_KEY_FILE" ] || [ ! -f "$EXIT_KEY_FILE" ]; then
   echo "错误：请设置 EXIT_KEY_FILE=<ed25519 私钥路径>（文件不存在：$EXIT_KEY_FILE）" >&2
   exit 1
+fi
+
+if [ -n "$EXIT_RELAY_HOST" ] || [ -n "$EXIT_RELAY_TOKEN" ]; then
+  if [ -z "$EXIT_RELAY_HOST" ] || [ -z "$EXIT_RELAY_TOKEN" ]; then
+    echo "错误：EXIT_RELAY_HOST 与 EXIT_RELAY_TOKEN 需同时设置（或都不设置=直连）" >&2
+    exit 1
+  fi
+  if ! printf '%s' "$EXIT_RELAY_HOST" | grep -Eq '^[A-Za-z0-9.-]+$'; then
+    echo "错误：EXIT_RELAY_HOST 含有非法字符：$EXIT_RELAY_HOST" >&2
+    exit 1
+  fi
+  if ! printf '%s' "$EXIT_RELAY_TOKEN" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+    echo "错误：EXIT_RELAY_TOKEN 含有非法字符" >&2
+    exit 1
+  fi
 fi
 
 pick() {
@@ -101,6 +121,8 @@ package com.midaily.exit;
 final class BuildCfg {
     static final String HOST = "$EXIT_HOST";
     static final String USER = "$EXIT_USER";
+    static final String RELAY_HOST = "$EXIT_RELAY_HOST";
+    static final String RELAY_TOKEN = "$EXIT_RELAY_TOKEN";
 
     private BuildCfg() {
     }

@@ -113,6 +113,25 @@ def main():
         err_code = (final.get("error") or {}).get("code")
         check("失败码不是 E_INTERNAL", err_code in ("E_KERNEL", "E_NO_EGRESS", "E_EGRESS_FAIL"), (err_code, final))
 
+        # 4b) 长轮询：终态作业立刻返回；未终态时最多挂 wait 秒
+        t0 = time.time()
+        code, body = call(port, "GET", "/v1/jobs/%s?wait=5" % job_id)
+        elapsed = time.time() - t0
+        check("终态作业长轮询立即返回", code == 200 and elapsed < 2.0, (code, elapsed))
+
+        from gateway import jobs as gw_jobs
+        check("默认单作业串行（单出口）", gw_jobs.STORE.max_workers == 1, gw_jobs.STORE.max_workers)
+        fake, _ = gw_jobs.STORE.create("egress.probe", {}, "")
+        fake.state = "running"
+        threading.Timer(0.8, lambda: gw_jobs.STORE._finish(fake, result={"results": []})).start()
+        t0 = time.time()
+        code, body = call(port, "GET", "/v1/jobs/%s?wait=5" % fake.id)
+        elapsed = time.time() - t0
+        check("长轮询等到作业完成", code == 200 and body["data"]["job"]["state"] == "done" and 0.5 <= elapsed < 4.0,
+              (code, round(elapsed, 2), body))
+        check("长轮询返回 waitedMs", isinstance(body["data"].get("waitedMs"), int) and body["data"]["waitedMs"] >= 500,
+              body["data"].get("waitedMs"))
+
         # 5) 幂等
         code, body = call(port, "POST", "/v1/jobs", {
             "type": "xiaomi.checkin-token", "params": {"locale": "zh_CN", "timeoutMs": 20000},

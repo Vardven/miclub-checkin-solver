@@ -9,6 +9,7 @@
 
 状态机：queued -> running -> done | failed | cancelled
 """
+import os
 import threading
 import time
 import uuid
@@ -16,6 +17,21 @@ import uuid
 from . import protocol
 
 TERMINAL = ("done", "failed", "cancelled")
+
+# 同时跑的求解内核数。默认 1：一个手机出口同时只能解一次极验，
+# 并发开两个作业会互相把隧道挤爆（waitForSelector 45 秒超时、出口被标死），
+# 表现就是「多点几次才成功」。多个作业进来时后面的排队，等前面的跑完再开，
+# 排队期间不计入作业自己的 timeoutMs（预算从开始执行才算）。
+DEFAULT_MAX_WORKERS = 1
+
+
+def _max_workers_from_env():
+    raw = str(os.environ.get("SOLVER_MAX_WORKERS", "") or "").strip()
+    try:
+        n = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_WORKERS
+    return max(1, min(8, n))
 
 
 class Job:
@@ -56,7 +72,10 @@ class Job:
 
 
 class JobStore:
-    def __init__(self, max_workers=3, max_pending=24, ttl_sec=1800):
+    def __init__(self, max_workers=None, max_pending=24, ttl_sec=1800):
+        if max_workers is None:
+            max_workers = _max_workers_from_env()
+        max_workers = max(1, int(max_workers))
         self._lock = threading.RLock()
         self._jobs = {}
         self._idem = {}

@@ -38,9 +38,26 @@ STARTED = time.time()
 LOCK = threading.Lock()
 REFRESHING = False
 REFRESH_GUARD = threading.Lock()
-DEAD_TTL_SEC = 900
+# 出口标死后的冷却时间。手机隧道只有一条，标死 900s 等于整点任务 15 分钟全废，
+# 改成 120s：真断线也能很快恢复，瞬时抖动由内核的 transient 判定兜住。
+DEAD_TTL_SEC = 120
 
 POOL = EgressPool(PROXY_FILE, REGISTRY_FILE, dead_ttl=DEAD_TTL_SEC)
+
+# 每条出口一把锁：同一个手机隧道同时只跑一个求解内核。
+# SOLVER_MAX_WORKERS=1 时用不到（作业本来就排队），但把并发调到 2+ 时这层能兜住
+# 「两个作业抢同一个出口」——这是 2026-12-26 凌晨连续失败的直接原因。
+EGRESS_LOCKS = {}
+EGRESS_LOCKS_GUARD = threading.Lock()
+
+
+def egress_lock(px):
+    with EGRESS_LOCKS_GUARD:
+        lock = EGRESS_LOCKS.get(px)
+        if lock is None:
+            lock = threading.Lock()
+            EGRESS_LOCKS[px] = lock
+        return lock
 
 
 def read_token():
@@ -176,36 +193,61 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
         raise protocol.ApiError("E_NO_EGRESS", "出口池为空：请添加代理节点，或让手机出口 App 上线后再试")
     node_script = kernels.script(kern["version"], "run_checkin.mjs")
     tried = []
-    dead = set()
+    dead = set()          # 本轮作业里被标死的出口（降级到最后再试）
+    non_cn = set()        # 非大陆出口：小米只给 t=4，本轮直接排除
     rounds = 0
     last_error = "all proxies failed"
+    # 一轮完整求解（取 challenge + 浏览器 + 点选 + verify）在手机出口上约 35~45s，
+    # 预算低于 25s 开一轮必然超时，只会白烧时间并误判出口，所以不够就不开新轮。
+    MIN_ROUND_SEC = 25
     for round_no in range(1, 7):
         if cancel_event is not None and cancel_event.is_set():
             raise protocol.ApiError("E_CANCELLED", "作业已取消", {"tried": tried[-6:]})
-        if time.time() - started > max_total_sec - 14:
+        if time.time() - started > max_total_sec - MIN_ROUND_SEC:
             break
-        alive = [px for px in proxies[:8] if px not in dead]
+        candidates = [px for px in proxies[:8] if px not in non_cn]
+        alive = [px for px in candidates if px not in dead]
+        if not alive and candidates:
+            # 出口全被标死（通常只有手机一条）：别直接放弃，降级再试一轮，
+            # 手机上「慢/点选没过」很常见，真正断线的判定交给 DEAD_TTL_SEC=120s。
+            log("all egress marked dead, retry degraded: %s" % ",".join(candidates))
+            dead.clear()
+            alive = candidates
         if not alive:
             break
         for px in alive:
             if cancel_event is not None and cancel_event.is_set():
                 raise protocol.ApiError("E_CANCELLED", "作业已取消", {"tried": tried[-6:]})
             left = max_total_sec - (time.time() - started)
-            if left < 14:
+            if left < MIN_ROUND_SEC:
                 break
-            timeout_sec = min(70, int(left))
-            rounds += 1
-            log("xiaomi-token kernel=%s egress=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
+            lock = egress_lock(px)
+            if not lock.acquire(timeout=max(0.0, left - MIN_ROUND_SEC)):
+                # 这条出口正被别的作业用着：跳过它，别把手机隧道挤爆
+                tried.append({"egress": px, "error": "出口正被其它作业占用"})
+                log("xiaomi-token skip egress=%s (busy)" % px)
+                continue
             try:
-                p = subprocess.run([NODE, node_script, px, k, locale, str(timeout_sec * 1000)],
-                                   cwd=kern["dir"], env=kern["env"],
-                                   capture_output=True, text=True, timeout=timeout_sec + 8)
-                lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
-                res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
-            except subprocess.TimeoutExpired:
-                res = {"success": False, "error": "node timeout", "proxyDead": True}
-            except Exception as exc:  # noqa: BLE001
-                res = {"success": False, "error": repr(exc)[:200], "proxyDead": True}
+                # 给子进程留 6 秒收尾，整体不越过 max_total_sec
+                left = max_total_sec - (time.time() - started)
+                timeout_sec = min(70, int(left) - 6)
+                if timeout_sec < MIN_ROUND_SEC:
+                    break
+                rounds += 1
+                log("xiaomi-token kernel=%s egress=%s round=%d budget=%ds" % (kern["version"], px, round_no, timeout_sec))
+                try:
+                    p = subprocess.run([NODE, node_script, px, k, locale, str(timeout_sec * 1000)],
+                                       cwd=kern["dir"], env=kern["env"],
+                                       capture_output=True, text=True, timeout=timeout_sec + 6)
+                    lines = [l for l in (p.stdout or "").splitlines() if l.strip().startswith("{")]
+                    res = json.loads(lines[-1]) if lines else {"success": False, "error": "node no output: " + (p.stderr or "")[-160:]}
+                except subprocess.TimeoutExpired:
+                    # 内核超时只说明手机网络慢，不代表出口死了
+                    res = {"success": False, "error": "node timeout", "transient": True}
+                except Exception as exc:  # noqa: BLE001
+                    res = {"success": False, "error": repr(exc)[:200], "transient": True}
+            finally:
+                lock.release()
             tried.append({"egress": px, "error": str(res.get("error", ""))[:120], "ms": res.get("elapsedMs")})
             log("xiaomi-token result egress=%s success=%s err=%s ms=%s" % (px, res.get("success"), str(res.get("error", ""))[:120], res.get("elapsedMs")))
             if res.get("success") and res.get("token"):
@@ -217,12 +259,14 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
                 return out
             last_error = str(res.get("error") or "all proxies failed")
             if res.get("nonCn"):
+                non_cn.add(px)
                 dead.add(px)
                 mark_proxy_result(px, dead=True)
                 last_error = "出口非大陆 IP，小米只给 reCAPTCHA（t=4），换出口"
             elif res.get("proxyDead"):
                 dead.add(px)
                 mark_proxy_result(px, dead=True)
+                last_error = "%s（出口 %s 已标死 %ds）" % (last_error, px, DEAD_TTL_SEC)
     trigger_refresh()
     kernels.record_run({"api": "checkin-token", "version": kern["version"], "success": False,
                         "ms": int((time.time() - started) * 1000), "attempts": rounds,
@@ -281,19 +325,48 @@ def read_custom_text():
 
 def write_custom_text(text):
     lines = parse_custom_text(text)
+    old_lines = parse_custom_text(read_custom_text())
+    removed = [x for x in old_lines if x not in set(lines)]
     with open(CUSTOM_FILE, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + ("\n" if lines else ""))
-    # 自定义节点直接进入 cn_proxies.txt 的第一段，下一次 load_proxies 立刻可见
+    # 自定义节点直接进入 cn_proxies.txt 的第一段，下一次 load_proxies 立刻可见；
+    # 从自定义列表里删掉的节点必须同时从 cn_proxies.txt 移除，否则出口池里永远删不掉。
     try:
         existing = []
         with open(PROXY_FILE, "r", encoding="utf-8") as f:
-            existing = [l.rstrip("\n") for l in f if l.strip() and not l.strip().startswith("#")]
-        merged = list(dict.fromkeys(lines + existing))
+            existing = [l.strip() for l in f if l.strip() and not l.strip().startswith("#")]
+        gone = set(removed)
+        merged = list(dict.fromkeys(lines + [x for x in existing if x not in gone]))
         with open(PROXY_FILE, "w", encoding="utf-8") as f:
             f.write("\n".join(merged) + ("\n" if merged else ""))
     except OSError:
         pass
-    return {"success": True, "count": len(lines), "items": lines}
+    return {"success": True, "count": len(lines), "items": lines, "removed": removed}
+
+
+def remove_file_egress(ep):
+    """从自定义 / 代理文件里删掉一条出口（file 来源节点没有 registry 记录，unregister 删不到）。"""
+    ep = str(ep or "").strip()
+    if not ep:
+        return False
+    changed = False
+    for path in (CUSTOM_FILE, PROXY_FILE):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                lines = f.read().splitlines()
+        except OSError:
+            continue
+        keep = [l for l in lines if l.strip() != ep]
+        if len(keep) != len(lines):
+            try:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write("\n".join(keep) + ("\n" if keep else ""))
+                changed = True
+            except OSError:
+                pass
+    if changed:
+        log("egress removed from file:", ep)
+    return changed
 
 
 def proxy_pool_state():
