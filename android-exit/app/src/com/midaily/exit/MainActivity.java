@@ -10,10 +10,13 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -37,6 +40,12 @@ public class MainActivity extends Activity {
     private TextView startBtn;
     private TextView stopBtn;
     private View statusDot;
+    private EditText hostEt;
+    private EditText userEt;
+    private EditText portsEt;
+    private EditText relayHostEt;
+    private EditText relayTokenEt;
+    private EditText remotePortEt;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService exec = Executors.newSingleThreadExecutor();
@@ -66,6 +75,11 @@ public class MainActivity extends Activity {
         root.setBackgroundColor(COLOR_BG);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
         root.setPadding(dp(22), dp(40), dp(22), dp(24));
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setBackgroundColor(COLOR_BG);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
 
         TextView title = new TextView(this);
         title.setText("签到出口");
@@ -176,6 +190,83 @@ public class MainActivity extends Activity {
         noteLp.topMargin = dp(34);
         root.addView(note, noteLp);
 
+        // ---------- 出口配置（运行时参数，保存后生效，不用重新打包 APK） ----------
+        LinearLayout cfgCard = new LinearLayout(this);
+        cfgCard.setOrientation(LinearLayout.VERTICAL);
+        cfgCard.setPadding(dp(18), dp(18), dp(18), dp(18));
+        GradientDrawable cfgBg = new GradientDrawable();
+        cfgBg.setColor(COLOR_CARD);
+        cfgBg.setCornerRadius(dp(18));
+        cfgBg.setStroke(dp(1), 0xFFE5E7EB);
+        cfgCard.setBackground(cfgBg);
+        LinearLayout.LayoutParams cfgLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cfgLp.topMargin = dp(28);
+        root.addView(cfgCard, cfgLp);
+
+        TextView cfgTitle = new TextView(this);
+        cfgTitle.setText("出口配置");
+        cfgTitle.setTextColor(COLOR_TEXT);
+        cfgTitle.setTextSize(16);
+        cfgTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        cfgCard.addView(cfgTitle);
+
+        TextView cfgTip = new TextView(this);
+        cfgTip.setText("保存后自动重启出口生效，不用重装 APK；留空 = 用打包默认值");
+        cfgTip.setTextColor(COLOR_SUB);
+        cfgTip.setTextSize(12);
+        cfgTip.setPadding(0, dp(4), 0, dp(2));
+        cfgCard.addView(cfgTip);
+
+        hostEt = addField(cfgCard, "服务器", "IP 或域名", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        userEt = addField(cfgCard, "SSH 用户", "root", InputType.TYPE_CLASS_TEXT);
+        portsEt = addField(cfgCard, "SSH 端口", "22,8443", InputType.TYPE_CLASS_TEXT);
+        relayHostEt = addField(cfgCard, "Relay 域名", "留空 = 直连服务器", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        relayTokenEt = addField(cfgCard, "Relay 口令", "Worker 的 RELAY_TOKEN", InputType.TYPE_CLASS_TEXT);
+        remotePortEt = addField(cfgCard, "转发端口", "10808", InputType.TYPE_CLASS_NUMBER);
+
+        fillConfigFields(Cfg.load(this));
+
+        TextView saveBtn = new TextView(this);
+        saveBtn.setText("保存配置");
+        saveBtn.setTextColor(Color.WHITE);
+        saveBtn.setTextSize(15);
+        saveBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        saveBtn.setGravity(Gravity.CENTER);
+        GradientDrawable saveBg = new GradientDrawable();
+        saveBg.setColor(0xFF2563EB);
+        saveBg.setCornerRadius(dp(12));
+        saveBtn.setBackground(saveBg);
+        saveBtn.setClickable(true);
+        saveBtn.setFocusable(true);
+        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        saveLp.topMargin = dp(18);
+        cfgCard.addView(saveBtn, saveLp);
+        saveBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onSaveClicked();
+            }
+        });
+
+        TextView resetBtn = new TextView(this);
+        resetBtn.setText("清除配置，恢复打包默认");
+        resetBtn.setTextColor(COLOR_SUB);
+        resetBtn.setTextSize(12);
+        resetBtn.setGravity(Gravity.CENTER);
+        resetBtn.setPadding(0, dp(12), 0, 0);
+        resetBtn.setClickable(true);
+        resetBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Cfg.reset(MainActivity.this);
+                fillConfigFields(Cfg.load(MainActivity.this));
+                toast("已清除配置，显示打包默认值");
+            }
+        });
+        cfgCard.addView(resetBtn);
+
         startBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -189,9 +280,129 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(root);
+        setContentView(scroll);
         applyState(false, "检查中…", "正在检测本地出口状态", COLOR_GREY_DOT);
         requestNotificationPermissionIfNeeded();
+    }
+
+    // ---------- 出口配置 ----------
+
+    private EditText addField(LinearLayout parent, String label, String hint, int inputType) {
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextColor(COLOR_SUB);
+        l.setTextSize(12);
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        llp.topMargin = dp(12);
+        parent.addView(l, llp);
+
+        EditText et = new EditText(this);
+        et.setHint(hint);
+        et.setHintTextColor(0xFF9CA3AF);
+        et.setTextColor(COLOR_TEXT);
+        et.setTextSize(14);
+        et.setInputType(inputType);
+        et.setSingleLine(true);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFFF9FAFB);
+        bg.setCornerRadius(dp(10));
+        bg.setStroke(dp(1), 0xFFD1D5DB);
+        et.setBackground(bg);
+        et.setPadding(dp(12), dp(10), dp(12), dp(10));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(4);
+        parent.addView(et, lp);
+        return et;
+    }
+
+    private void fillConfigFields(Cfg c) {
+        hostEt.setText(c.host);
+        userEt.setText(c.user);
+        StringBuilder ps = new StringBuilder();
+        for (int i = 0; i < c.ports.length; i++) {
+            if (i > 0) ps.append(',');
+            ps.append(c.ports[i]);
+        }
+        portsEt.setText(ps.toString());
+        relayHostEt.setText(c.relayHost);
+        relayTokenEt.setText(c.relayToken);
+        remotePortEt.setText(String.valueOf(c.remotePort));
+    }
+
+    private void onSaveClicked() {
+        String host = hostEt.getText().toString().trim();
+        String user = userEt.getText().toString().trim();
+        String portsStr = portsEt.getText().toString().trim();
+        String relayHost = relayHostEt.getText().toString().trim();
+        String relayToken = relayTokenEt.getText().toString().trim();
+        String remoteStr = remotePortEt.getText().toString().trim();
+
+        if (host.length() == 0) {
+            toast("请填写服务器地址");
+            return;
+        }
+        if (user.length() == 0) {
+            toast("请填写 SSH 用户");
+            return;
+        }
+        boolean badPort = portsStr.length() == 0;
+        for (String p : portsStr.split("[,，\\s]+")) {
+            if (p.trim().length() == 0) continue;
+            try {
+                int v = Integer.parseInt(p.trim());
+                if (v < 1 || v > 65535) badPort = true;
+            } catch (NumberFormatException e) {
+                badPort = true;
+            }
+        }
+        if (badPort) {
+            toast("SSH 端口格式不对，如 22,8443");
+            return;
+        }
+        if ((relayHost.length() == 0) != (relayToken.length() == 0)) {
+            toast("Relay 域名和口令要么都填，要么都空（直连）");
+            return;
+        }
+        int remotePort;
+        try {
+            remotePort = Integer.parseInt(remoteStr);
+        } catch (NumberFormatException e) {
+            remotePort = 0;
+        }
+        if (remotePort < 1 || remotePort > 65535) {
+            toast("转发端口需为 1-65535");
+            return;
+        }
+
+        Cfg.save(this, host, user, portsStr, relayHost, relayToken, remotePort);
+
+        if (TunnelService.isActive()) {
+            // 配置改了：停掉旧隧道再开一条，新参数立即生效
+            try {
+                stopService(new Intent(this, TunnelService.class));
+            } catch (Throwable ignored) {
+            }
+            final Intent si = new Intent(this, TunnelService.class);
+            handler.postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(si);
+                        else startService(si);
+                    } catch (Throwable t) {
+                        toast("重启失败：" + t.getMessage());
+                    }
+                }
+            }, 700);
+            busyTarget = 1;
+            busyUntil = System.currentTimeMillis() + 15000;
+            applyState(false, "正在开启…", "配置已保存，正在重启出口", COLOR_AMBER);
+            toast("配置已保存，正在重启出口");
+        } else {
+            toast("配置已保存，点「开启出口」生效");
+        }
     }
 
     private void requestNotificationPermissionIfNeeded() {
