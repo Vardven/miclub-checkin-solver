@@ -305,8 +305,14 @@ class EgressPool:
                     continue
                 seen_ep.add(item["endpoint"])
                 targets.append((item["name"], item["endpoint"], True))
-        if not name:
-            reg_eps = set(self._registered(now))
+        reg_eps = set(self._registered(now))
+        if name:
+            # 文件节点的 name 就是 endpoint；按名字探活时也要能匹配到，否则前端点「探活」会拿到空结果
+            for ep in self._file_endpoints():
+                if ep == name and ep not in reg_eps and ep not in seen_ep:
+                    seen_ep.add(ep)
+                    targets.append((ep, ep, False))
+        else:
             for ep in self._file_endpoints()[:8]:
                 if ep in reg_eps:
                     continue  # 与登记节点同一出口，不重复探

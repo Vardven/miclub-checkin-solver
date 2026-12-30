@@ -44,7 +44,7 @@ EXIT_HOST=<SERVER_IP> \
 EXIT_USER=root \
 EXIT_KEY_FILE=$HOME/.ssh/exit_ed25519 \
 EXIT_RELAY_HOST=test.testmi.708808.xyz \
-EXIT_RELAY_TOKEN=<与 Worker 的 RELAY_TOKEN 相同> \
+EXIT_RELAY_TOKEN=<与 Worker 的 Secret RELAY_TOKEN 相同> \
 bash android-exit/build_app.sh
 
 # 产物：android-exit/build/exit.apk
@@ -90,7 +90,7 @@ ssh → 127.0.0.1:2222 (RelayBridge) → wss://<EXIT_RELAY_HOST>/relay?token=<TO
 ```
 
 - 走中继时 `ssh` 的目标改为 `127.0.0.1`，并用 `-o HostKeyAlias=<EXIT_HOST>` 沿用直连时的 known_hosts 校验；反向转发 `-R 127.0.0.1:10808:127.0.0.1:1080` 不变。
-- 中继只允许 `22` / `8443` 两个端口，`RELAY_TOKEN` 与 Worker 变量一致；Worker 的 `RELAY_HOST` 默认是 solver 服务器 IP（见 `src/relay.js`）。
+- 中继只允许 `22` / `8443` 两个端口，`EXIT_RELAY_TOKEN` 与 Worker 的 Secret `RELAY_TOKEN`（`npx wrangler secret put RELAY_TOKEN` 设置）一致；Worker 的 `RELAY_HOST` 默认是 solver 服务器 IP（见 `src/relay.js`）。
 - 直连可用时不建议开中继：多一跳 WS 会增加握手耗时；中继适合直连超时的网络环境。
 
 ### 保持在线
