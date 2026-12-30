@@ -33,6 +33,9 @@ final class RelayBridge {
     private static ServerSocket server;
     private static boolean running = false;
     private static volatile int targetPort = 22;
+    /** 运行时中继配置（TunnelService 每轮重连前用 Cfg 里的值设置；默认取打包时注入的 BuildCfg）。 */
+    private static volatile String relayHost = BuildCfg.RELAY_HOST;
+    private static volatile String relayToken = BuildCfg.RELAY_TOKEN;
 
     private RelayBridge() {
     }
@@ -40,6 +43,12 @@ final class RelayBridge {
     /** 每次 ssh 重试时切换目标端口（22 / 8443）。 */
     static void setTargetPort(int port) {
         targetPort = port;
+    }
+
+    /** App 内改配置后无需重启 App：下一次 ssh 连接就会用新域名/口令。 */
+    static void setRelay(String host, String token) {
+        relayHost = host == null ? "" : host;
+        relayToken = token == null ? "" : token;
     }
 
     static synchronized void ensureStarted() {
@@ -107,8 +116,8 @@ final class RelayBridge {
     private static void handle(final Socket local) {
         Ws ws = null;
         try {
-            String path = "/relay?token=" + BuildCfg.RELAY_TOKEN + "&port=" + targetPort;
-            ws = Ws.connect(BuildCfg.RELAY_HOST, 443, path);
+            String path = "/relay?token=" + relayToken + "&port=" + targetPort;
+            ws = Ws.connect(relayHost, 443, path);
             final Ws fws = ws;
             final Socket flocal = local;
             Thread up = new Thread(new Runnable() {

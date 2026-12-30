@@ -51,11 +51,28 @@ bash android-exit/build_app.sh
 adb install -r android-exit/build/exit.apk       # 系统拦截时：push 到 /data/local/tmp 后 pm install -r -g
 ```
 
-- `EXIT_RELAY_HOST` / `EXIT_RELAY_TOKEN` 是可选的：两个都设置时 APK 走 WebSocket 中继（见下文「中继模式」），都不设置则 SSH 直连 `EXIT_HOST`；只设一个会报错退出。中继端点由 [xiaomi-community-auto](https://github.com/Vardven/xiaomi-community-auto) 的 Worker 提供（`src/relay.js`，路径 `/relay`）。
-
-- `EXIT_HOST` 与私钥是在**构建时**写入 APK 的（`BuildCfg.java` 生成在工作目录、密钥复制到临时 assets），仓库里不含任何真实服务器地址或私钥。
+- `EXIT_HOST` / `EXIT_USER` / `EXIT_RELAY_HOST` / `EXIT_RELAY_TOKEN` 只是**打包默认值**：装好后在 App 底部「出口配置」里可以随时改，保存后自动重启出口生效，**不用重新打包或重装 APK**（详见下文「运行时配置」）。`EXIT_RELAY_HOST` / `EXIT_RELAY_TOKEN` 两个都设置时 APK 走 WebSocket 中继（见下文「中继模式」），都不设置则 SSH 直连 `EXIT_HOST`；只设一个会报错退出。中继端点由 [xiaomi-community-auto](https://github.com/Vardven/xiaomi-community-auto) 的 Worker 提供（`src/relay.js`，路径 `/relay`）。
+- 私钥仍然是在**构建时**打进 APK 的（`BuildCfg.java` 生成在工作目录、密钥复制到临时 assets `id_ed25519`），仓库里不含任何真实服务器地址或私钥；换私钥才需要重新构建。
 - 首次构建会在 `android-exit/build/exit.jks` 生成自签名密钥（口令在脚本里，仅本地调试用）；**后续升级要保留这个 keystore**（同一签名才能覆盖安装）；想彻底隔离请换自己的 keystore 并改脚本。
 - manifest 里 `android:extractNativeLibs="true"` 是必须的：`ssh`/`microsocks` 以 `lib*.so` 形式打进 APK，安装时释放到 native 库目录并直接执行。
+
+## 运行时配置（App 内，不用重新打包）
+
+App 首页底部「出口配置」卡片，保存后自动重启出口生效：
+
+| 字段 | 说明 | 默认值 |
+| --- | --- | --- |
+| 服务器 | SSH 目标服务器 IP 或域名 | 打包时的 `EXIT_HOST` |
+| SSH 用户 | 登录用户名 | 打包时的 `EXIT_USER`（root） |
+| SSH 端口 | 逗号分隔；每次重连轮流尝试 | `22,8443` |
+| Relay 域名 | 走 Cloudflare Worker 中继时填 Worker 域名；留空 = 直连 | 打包时的 `EXIT_RELAY_HOST` |
+| Relay 口令 | 与 Worker 的 Secret `RELAY_TOKEN` 一致 | 打包时的 `EXIT_RELAY_TOKEN` |
+| 转发端口 | 服务器 `127.0.0.1:<端口>` 反向转发到手机 1080 | `10808` |
+
+- 配置存在 SharedPreferences（`exit_cfg`）；「清除配置，恢复打包默认」会清掉并回填 `BuildCfg` 的值。
+- 保存时如果出口正在运行，会自动停掉旧隧道并重新开启；不运行时下次点「开启出口」生效。`TunnelService` 每轮重连都会重新读一次配置。
+- Relay 域名和口令要么都填（走中继），要么都空（直连）；只填一个会提示错误不保存。
+- 转发端口改了之后，求解服务的出口节点也要对应改成 `127.0.0.1:<新端口>`（默认 `10808`）。
 
 ### 目录
 
@@ -67,7 +84,8 @@ android-exit/
     ├── res/drawable/            # 应用图标与通知小图标
     ├── res/values/strings.xml
     ├── src/com/midaily/exit/
-    │   ├── MainActivity.java    # 界面：状态卡 + 开启/关闭按钮
+    │   ├── Cfg.java             # 运行时配置：SharedPreferences，缺省回退 BuildCfg
+    │   ├── MainActivity.java    # 界面：状态卡 + 开启/关闭按钮 + 出口配置
     │   ├── RelayBridge.java     # 中继模式：本地 TCP ↔ wss://<host>/relay 双向转发
     │   └── TunnelService.java   # 前台服务：microsocks + ssh 反向隧道循环
     └── lib/arm64-v8a/           # 预编译二进制（见「第三方组件与许可证」）
@@ -82,7 +100,7 @@ android-exit/
 
 ### 中继模式（SSH over Cloudflare WebSocket）
 
-手机所在网络到服务器 `22/8443` 的 TCP 经常握手超时（随身 WiFi、运营商 QoS 等）时，构建时设置 `EXIT_RELAY_HOST` + `EXIT_RELAY_TOKEN` 即可让 SSH 走 Cloudflare 边缘节点：
+手机所在网络到服务器 `22/8443` 的 TCP 经常握手超时（随身 WiFi、运营商 QoS 等）时，构建时设置 `EXIT_RELAY_HOST` + `EXIT_RELAY_TOKEN`（或装好后在 App 的「出口配置」里填 Relay 域名/口令）即可让 SSH 走 Cloudflare 边缘节点：
 
 ```
 ssh → 127.0.0.1:2222 (RelayBridge) → wss://<EXIT_RELAY_HOST>/relay?token=<TOKEN>&port=<22|8443>
