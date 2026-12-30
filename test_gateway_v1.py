@@ -178,6 +178,12 @@ def main():
             pool.autodetect(["127.0.0.1:10808"])
             names = [n["name"] for n in pool.nodes()]
             check("autodetect 不新建重复节点", names == ["红米K70E"], names)
+
+            # 按名字探活也要能匹配到文件节点（name 即 endpoint），不能返回空结果
+            pool2 = EgressPool(pf, os.path.join(td, "egress2.json"))
+            pr = pool2.probe("127.0.0.1:10808")
+            check("文件节点按名字探活有结果",
+                  len(pr) == 1 and pr[0]["name"] == "127.0.0.1:10808" and pr[0]["endpoint"] == "127.0.0.1:10808", pr)
         finally:
             shutil.rmtree(td, ignore_errors=True)
 
