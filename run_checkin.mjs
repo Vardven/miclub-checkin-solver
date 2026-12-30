@@ -25,6 +25,9 @@ const isProxyDeadError = (msg) => PROXY_DEAD_RE.test(String(msg || ''));
 const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 const DEBUG = !!process.env.DEBUG;
 const started = Date.now();
+// 各阶段耗时（ms，相对开始），随结果 JSON 一起输出，方便看一轮到底慢在哪
+const marks = {};
+const mark = (name) => { marks[name] = Date.now() - started; };
 const remain = () => Math.max(500, TOTAL_MS - (Date.now() - started));
 
 function rnd(n) { let s = ''; const b = crypto.randomBytes(n); for (let i = 0; i < n; i += 1) s += CHARS[b[i] % CHARS.length]; return s; }
@@ -59,8 +62,10 @@ async function attempt(px) {
   const u = new URL(cu);
   const t = Number(u.searchParams.get('t') || 0);
   if (t !== 7) throw Object.assign(new Error('验证类型不是极验点选 t=' + t + '（代理非中国大陆出口？）'), { stage: 'data', nonCn: true });
+  mark('data');
   // 2) real browser flow through same proxy
   const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu'] });
+  mark('browser');
   try {
     const ctx = await browser.newContext({ proxy: { server: 'socks5://' + px }, userAgent: UA, viewport: { width: 400, height: 800 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true, locale: 'zh-CN' });
     const page = await ctx.newPage();
@@ -124,24 +129,35 @@ async function attempt(px) {
       // 代理隧道断开会带 ERR_PROXY_CONNECTION_FAILED / ERR_TUNNEL_CONNECTION_FAILED；普通超时只是慢
       throw Object.assign(e, { stage: isProxyDeadError(e && e.message) ? 'browser' : 'load' });
     }
+    mark('load');
     try {
       await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(45000, remain()) });
     } catch (e) {
       throw Object.assign(e, { stage: 'wait' });
     }
-    await page.waitForTimeout(3000);
-    const info = await page.evaluate(() => {
-      const wrap = document.querySelector('.geetest_item_wrap');
-      const tip = document.querySelector('.geetest_tip_img');
-      const r = wrap.getBoundingClientRect();
-      const m = tip ? getComputedStyle(tip).backgroundImage.match(/url\("(.*?)"\)/) : null;
-      return { url: m ? m[1] : '', wrap: { x: r.x, y: r.y, w: r.width, h: r.height } };
-    });
-    if (!info.url) throw Object.assign(new Error('未找到极验图片地址'), { stage: 'key' });
+    mark('selector');
+    // 提示图（geetest_tip_img 的 background-image）一就绪就继续，不再固定干等 3 秒；
+    // 最多轮询 3.6 秒（旧口径 3 秒 + 余量），图片到得早就省下 2 秒多。
+    let info = { url: '', wrap: null };
+    for (let i = 0; i < 24; i += 1) {
+      info = await page.evaluate(() => {
+        const wrap = document.querySelector('.geetest_item_wrap');
+        const tip = document.querySelector('.geetest_tip_img');
+        if (!wrap) return { url: '', wrap: null };
+        const r = wrap.getBoundingClientRect();
+        const m = tip ? getComputedStyle(tip).backgroundImage.match(/url\("(.*?)"\)/) : null;
+        return { url: m ? m[1] : '', wrap: { x: r.x, y: r.y, w: r.width, h: r.height } };
+      });
+      if (info && info.url) break;
+      await page.waitForTimeout(150);
+    }
+    if (!info || !info.url) throw Object.assign(new Error('未找到极验图片地址'), { stage: 'key' });
+    mark('tip');
     const out = execFileSync(PYTHON_BIN, [path.join(__dirname, 'key.py'), info.url], { cwd: __dirname, encoding: 'utf8', timeout: 45000 });
     const key = (out.match(/KEYSTR:(.*)/) || [])[1] || '';
     const pts = key.trim().split(',').map((s) => s.split('_').map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite));
     if (!pts.length) throw Object.assign(new Error('模型未产出点击坐标: ' + out.slice(-120)), { stage: 'key' });
+    mark('key');
     if (DEBUG) console.error('[key]', key, 'pic', info.url.slice(0, 110));
     for (const [kx, ky] of pts) {
       await page.mouse.move(info.wrap.x + (kx / 10000) * info.wrap.w, info.wrap.y + (ky / 10000) * info.wrap.h, { steps: 10 });
@@ -150,6 +166,7 @@ async function attempt(px) {
     }
     committed = true;
     await page.locator('.geetest_commit').click({ timeout: 5000 }).catch(() => {});
+    mark('click');
     const deadline = Date.now() + Math.min(35000, Math.max(3000, remain() - 1500));
     while (Date.now() < deadline && !verifyBody && !statusToken && !clickFailed) {
       await sleep(150);
@@ -176,7 +193,7 @@ async function attempt(px) {
 try {
   if (!PX) throw Object.assign(new Error('缺少代理参数'), { stage: 'args' });
   const res = await attempt(PX);
-  console.log(JSON.stringify({ ...res, proxy: PX, elapsedMs: Date.now() - started }));
+  console.log(JSON.stringify({ ...res, proxy: PX, stages: marks, elapsedMs: Date.now() - started }));
 } catch (err) {
   const stage = (err && err.stage) || 'browser';
   const nonCn = !!(err && err.nonCn);
@@ -184,6 +201,6 @@ try {
   // 瞬时失败（页面加载慢/选择器超时/点选未通过）不标死出口，让网关在时间预算内再试一轮；
   // 只有明确的隧道/代理连不上才标死，且网关的 DEAD_TTL 已缩短为 120s。
   const proxyDead = !nonCn && (stage === 'browser' || stage === 'data') && isProxyDeadError(msg);
-  console.log(JSON.stringify({ success: false, error: msg.slice(0, 300), stage, nonCn: nonCn || undefined, proxyDead: proxyDead || undefined, transient: (proxyDead || nonCn) ? undefined : true, elapsedMs: Date.now() - started }));
+  console.log(JSON.stringify({ success: false, error: msg.slice(0, 300), stage, nonCn: nonCn || undefined, proxyDead: proxyDead || undefined, transient: (proxyDead || nonCn) ? undefined : true, stages: marks, elapsedMs: Date.now() - started }));
 }
 process.exit(0);
