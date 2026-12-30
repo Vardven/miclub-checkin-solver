@@ -249,7 +249,10 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
             finally:
                 lock.release()
             tried.append({"egress": px, "error": str(res.get("error", ""))[:120], "ms": res.get("elapsedMs")})
-            log("xiaomi-token result egress=%s success=%s err=%s ms=%s" % (px, res.get("success"), str(res.get("error", ""))[:120], res.get("elapsedMs")))
+            stages = res.get("stages") or {}
+            log("xiaomi-token result egress=%s success=%s err=%s ms=%s stages=%s" % (
+                px, res.get("success"), str(res.get("error", ""))[:120], res.get("elapsedMs"),
+                json.dumps(stages, separators=(",", ":")) if stages else "-"))
             if res.get("success") and res.get("token"):
                 mark_proxy_result(px, ok=True)
                 out = {"token": res["token"], "egress": px,
