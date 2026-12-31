@@ -13,7 +13,7 @@ const PYTHON_BIN = process.env.PYTHON_BIN || 'python3';
 const PX = process.argv[2] || '';
 const K = process.argv[3] || '3dc42a135a8d45118034d1ab68213073';
 const LOCALE_TAG = process.argv[4] || 'zh_CN';
-const TOTAL_MS = Number(process.argv[5] || 70000);
+const TOTAL_MS = Number(process.argv[5] || 110000);
 const UA = 'Mozilla/5.0 (Linux; Android 17; 24129PN74C Build/CP2A.260605.016; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/152.0.7977.54 Mobile Safari/537.36XiaoMi/HybridView/ app/vipaccount/dev.260301';
 const N = '0xaf17cd2e4b8043f0581f3933570b6e83ed1a6e661105508449c4b31b12483ac7f157372ea9a28ef3b1f6a36c0171a703ddb44784c8d3921484ab13e343f1445ee27571d6e6af7f9bdc4411eb07ff71870cc76e3af3f43256843b0400cb48f79c421b6018e965902f9c2d837a31ddf85228ba53e5497f4a74abfb1ac544d9be147691af5fa89e3ee82e9c3a084879c8cc61034721a356f9e48aba77c5b17554f907cc0f4ab610cf70a36d1a2e7a2cdb8c83cd18e1f4725ceb17ebdfb8d196fd7f6e81bf10004c1bd1674e6df9c56ad54749f0ddca5817b199835dd089c4bf67012c49de07c9ba00aee3312413ef2b725daf8652db76e937471abd6389b01a9957';
 const pub = crypto.createPublicKey({ key: { kty: 'RSA', n: Buffer.from(BigInt(N).toString(16).padStart(512, '0'), 'hex').toString('base64url'), e: 'AQAB' }, format: 'jwk' });
@@ -43,7 +43,7 @@ function makeBody() {
   const s = crypto.publicEncrypt({ key: pub, padding: crypto.constants.RSA_PKCS1_PADDING }, Buffer.from(Buffer.from(key).toString('base64'))).toString('base64');
   return new URLSearchParams({ s, d, a: 'GROW_UP_CHECKIN' }).toString();
 }
-function curlThrough(px, url, body, headers, timeoutSec = 15) {
+function curlThrough(px, url, body, headers, timeoutSec = 25) {
   const args = ['-sS', '--max-time', String(timeoutSec), '-x', 'socks5h://' + px];
   if (body != null) args.push('-X', 'POST', '-H', 'content-type: application/x-www-form-urlencoded', '--data-binary', body);
   for (const h of headers) args.push('-H', h);
@@ -124,14 +124,14 @@ async function attempt(px) {
       }
     });
     try {
-      await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(40000, remain()) });
+      await page.goto(cu, { waitUntil: 'domcontentloaded', timeout: Math.min(45000, remain()) });
     } catch (e) {
       // 代理隧道断开会带 ERR_PROXY_CONNECTION_FAILED / ERR_TUNNEL_CONNECTION_FAILED；普通超时只是慢
       throw Object.assign(e, { stage: isProxyDeadError(e && e.message) ? 'browser' : 'load' });
     }
     mark('load');
     try {
-      await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(45000, remain()) });
+      await page.waitForSelector('.geetest_item_wrap', { timeout: Math.min(60000, remain()) });
     } catch (e) {
       throw Object.assign(e, { stage: 'wait' });
     }
