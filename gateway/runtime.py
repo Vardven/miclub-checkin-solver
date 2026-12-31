@@ -181,7 +181,7 @@ def solve(gt, challenge):
     return res
 
 
-def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
+def xiaomi_checkin_token(k, locale, max_total_sec=130.0, cancel_event=None):
     """换签到 token：按出口池逐个试，成功即返回。抛 ApiError。"""
     started = time.time()
     kern = kernels.resolve()
@@ -230,7 +230,7 @@ def xiaomi_checkin_token(k, locale, max_total_sec=80.0, cancel_event=None):
             try:
                 # 给子进程留 6 秒收尾，整体不越过 max_total_sec
                 left = max_total_sec - (time.time() - started)
-                timeout_sec = min(70, int(left) - 6)
+                timeout_sec = min(110, int(left) - 6)
                 if timeout_sec < MIN_ROUND_SEC:
                     break
                 rounds += 1

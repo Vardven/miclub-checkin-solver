@@ -33,7 +33,7 @@
 3. 同一个出口启动无头 Chromium 打开真实验证页，等待验证码控件与图标加载。
 4. `key.py` 调用 ClickPy 模型识别图标，输出点击坐标序列。
 5. 浏览器按坐标逐个点击并提交，监听验证响应。
-6. 拿到 token 即返回；本轮失败则在预算内换出口 / 重跑（每轮默认最长 70 秒、页面与控件等待留有余量；总时长受请求参数 `timeoutMs` 限制）。
+6. 拿到 token 即返回；本轮失败则在预算内换出口 / 重跑（每轮最长 110 秒（夜间手机出口慢时也能给 verify 留出 30 秒左右）、页面与控件等待留有余量；总时长受请求参数 `timeoutMs` 限制）。
 7. `/solve` 只复用第 4 步的坐标识别（不启动浏览器）。
 
 </details>
@@ -151,11 +151,11 @@ auto 的服务端，浏览器拿不到。本服务的 `/api/*` 仍然保留，�
 # 健康检查
 curl http://<SERVER_IP>:8880/health
 
-# 换签到 token（timeoutMs 可选，默认 85000，服务端限制 20s~100s）
+# 换签到 token（timeoutMs 可选，默认 130000，服务端限制 20s~240s）
 curl -X POST "http://<SERVER_IP>:8880/xiaomi/checkin-token" \
   -H "content-type: application/json" \
   -H "X-Auth-Token: $SOLVER_TOKEN" \
-  -d '{"locale":"zh_CN","timeoutMs":85000}'
+  -d '{"locale":"zh_CN","timeoutMs":130000}'
 ```
 
 <details>
